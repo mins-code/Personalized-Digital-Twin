@@ -60,15 +60,6 @@ fatigue_model/models/*.pt
 Thumbs.db
 
 
-# Jupyter Notebook Checkpoints & Cache
-.ipynb_checkpoints/
-*/.ipynb_checkpoints/*
 
-# IDEs & OS Metadata
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-.DS_Store
-Thumbs.db
+# OULAD raw CSVs are large; obtain them from the team dataset archive
+score_model/data/raw/
