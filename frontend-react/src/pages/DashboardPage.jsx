@@ -200,7 +200,7 @@ export default function DashboardPage() {
     best_time,
     log_count,
     progress_percentage,
-    fatigue_status,
+    fatigue_estimate,
     workload_metrics,
     commute_status,
     recommended_windows,
@@ -263,15 +263,16 @@ export default function DashboardPage() {
               </span>
             </h2>
 
-            {/* Context Indicators: Fatigue (RF), Commute, Workload */}
+            {/* Context indicators: fatigue estimate, commute, and workload */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1.25rem', marginTop: '1.5rem' }}>
               <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.85rem 1rem', borderRadius: 8 }}>
-                <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Personal readiness</span>
+                <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Wearable fatigue estimate</span>
                 <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--text-primary)', fontSize: '1rem' }}>
-                  {fatigue_status?.fatigue_label || 'Insufficient data'}
+                  {fatigue_estimate?.fatigue_label || 'No fatigue estimate yet'}
                 </p>
                 <span style={{ fontSize: '0.7rem', color: '#4ade80' }}>
-                  {fatigue_status?.readiness_score != null ? `${fatigue_status.readiness_score}% estimated from your check-ins` : (fatigue_status?.message || 'No sleep and restedness check-ins yet')}
+                  {fatigue_estimate?.message || 'Wearable sync is not connected. Optional manual sleep duration is available.'}
+                  {` · ${fatigue_estimate?.features_available || 0}/${fatigue_estimate?.features_total || 16} model features available`}
                 </span>
               </div>
 

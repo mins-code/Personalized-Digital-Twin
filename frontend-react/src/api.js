@@ -50,6 +50,7 @@ export const addStudySession = (data) => api.post('/api/study-sessions', data);
 
 /* ── What-If Simulator ──────────────────────────────────── */
 export const predictInstant = (data) => api.post('/api/predict-instant', data);
+export const listScorePredictions = (subject) => api.get('/api/score-predictions', { params: subject ? { subject } : {} });
 
 /* ── Syllabus / RAG ─────────────────────────────────────── */
 export const uploadSyllabus = (file) => {

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend } from 'chart.js';
 import { Line } from 'react-chartjs-2';
-import { getDashboardMeta, listSyllabuses, predictInstant } from '../api';
+import { getDashboardMeta, listSyllabuses, listScorePredictions, predictInstant } from '../api';
 import NoiseOverlay from '../components/NoiseOverlay';
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 
@@ -15,6 +16,10 @@ export default function SimulatorPage() {
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [savingForecast, setSavingForecast] = useState(false);
+  const [savedForecast, setSavedForecast] = useState(null);
+  const [forecastMessage, setForecastMessage] = useState('');
+  const [forecastHistory, setForecastHistory] = useState({ predictions: [], metrics: {} });
   const timer = useRef(null);
   useEffect(() => {
     getDashboardMeta().then(r => setMeta(r.data)).catch(() => {});
@@ -23,6 +28,11 @@ export default function SimulatorPage() {
       setSubjects(values); setSubject(current => current || values[0] || '');
     }).catch(() => {});
   }, []);
+  useEffect(() => {
+    if (!subject) { setForecastHistory({ predictions: [], metrics: {} }); return; }
+    listScorePredictions(subject).then(response => setForecastHistory(response.data))
+      .catch(() => setForecastHistory({ predictions: [], metrics: {} }));
+  }, [subject]);
   const run = useCallback(async () => {
     if (!subject) { setResult(null); return; }
     setLoading(true); setError('');
@@ -32,6 +42,24 @@ export default function SimulatorPage() {
     } catch (e) { setResult(null); setError(e?.response?.data?.error || 'Could not load this subject model.'); }
     finally { setLoading(false); }
   }, [subject, hour, duration, difficulty]);
+  const recordForecast = async () => {
+    setSavingForecast(true); setForecastMessage('');
+    try {
+      const response = await predictInstant({ subject, study_hour: hour, study_duration: duration,
+        subject_difficulty: difficulty, record_prediction: true });
+      if (!response.data.prediction_id) {
+        setForecastMessage(response.data.message || 'A forecast is available after the model has enough quiz attempts.');
+        return;
+      }
+      setSavedForecast({ id: response.data.prediction_id, score: response.data.score, subject });
+      setForecastMessage(`Forecast #${response.data.prediction_id} saved for ${subject}.`);
+      setResult(response.data);
+      const history = await listScorePredictions(subject);
+      setForecastHistory(history.data);
+    } catch (e) {
+      setForecastMessage(e?.response?.data?.error || 'Could not save this forecast.');
+    } finally { setSavingForecast(false); }
+  };
   useEffect(() => {
     clearTimeout(timer.current); timer.current = setTimeout(run, 250);
     return () => clearTimeout(timer.current);
@@ -41,7 +69,7 @@ export default function SimulatorPage() {
     datasets: [{ label: 'Personalized next-quiz score', data: result.sweep_scores, borderColor: 'var(--accent)',
       backgroundColor: 'rgba(180,145,90,0.12)', fill: true, tension: .35, pointRadius: 3 }],
   } : null;
-  const readiness = meta?.fatigue_status || {};
+  const fatigue = meta?.fatigue_estimate || {};
   const commute = meta?.commute_status || {};
   const workload = meta?.workload_metrics || {};
   const score = result?.status === 'personalized_subject_model' ? result.score : null;
@@ -53,9 +81,9 @@ export default function SimulatorPage() {
         <p style={{ color: 'var(--text-muted)', fontSize: '.88rem' }}>Per-student, per-subject Ridge regression, trained from linked quiz outcomes. No score is shown until there are at least 10 linked attempts.</p>
       </header>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(205px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-        <div className="glass-panel" style={{ padding: '1rem' }}><span className="label-sm">Personal readiness</span>
-          <p style={{ marginTop: '.5rem', color: 'var(--on-surface-variant)' }}>{readiness.readiness_score == null ? (readiness.message || 'Insufficient manual check-ins') : readiness.readiness_score + '% estimated'}</p>
-          <small style={{ color: 'var(--text-muted)' }}>{readiness.training_samples || 0} / 10 sleep/restedness check-ins</small></div>
+        <div className="glass-panel" style={{ padding: '1rem' }}><span className="label-sm">Wearable fatigue estimate</span>
+          <p style={{ marginTop: '.5rem', color: 'var(--on-surface-variant)' }}>{fatigue.fatigue_label || fatigue.message || 'No estimate available'}</p>
+          <small style={{ color: 'var(--text-muted)' }}>{fatigue.features_available || 0}/{fatigue.features_total || 16} model features available{fatigue.confidence == null ? '' : ` · ${fatigue.confidence}% class confidence`}</small></div>
         <div className="glass-panel" style={{ padding: '1rem' }}><span className="label-sm">Recorded commute</span>
           <p style={{ marginTop: '.5rem', color: 'var(--on-surface-variant)' }}>{commute.deviation_min == null ? 'No commute record' : commute.deviation_min + ' min deviation'}</p></div>
         <div className="glass-panel" style={{ padding: '1rem' }}><span className="label-sm">Academic workload</span>
@@ -88,6 +116,19 @@ export default function SimulatorPage() {
           </div>
           {result?.status === 'insufficient_data' && <p style={{ color: 'var(--on-surface-variant)' }}>{result.message} ({result.training_samples}/{result.minimum_samples})</p>}
           {result?.status === 'personalized_subject_model' && <p style={{ color: 'var(--text-muted)', fontSize: '.8rem' }}>{result.training_samples} linked attempts. Ridge model refits on each estimate.</p>}
+          {result?.status === 'personalized_subject_model' && <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: '.35rem' }}>
+            {result.calibration_applied
+              ? `Personal bias correction active: ${result.bias_correction > 0 ? '+' : ''}${result.bias_correction} points from ${result.calibration_samples} matched forecasts.`
+              : `${result.calibration_samples || 0}/${result.calibration_minimum || 5} matched forecasts before bias correction.`}
+          </small>}
+          {result?.status === 'personalized_subject_model' && <button type="button" className="secondary-button"
+            onClick={recordForecast} disabled={savingForecast || loading} style={{ marginTop: '.5rem' }}>
+            {savingForecast ? 'Saving forecast…' : 'Record this forecast for my next quiz'}
+          </button>}
+          {forecastMessage && <p role="status" style={{ color: 'var(--on-surface-variant)', fontSize: '.82rem' }}>{forecastMessage}</p>}
+          {savedForecast?.subject === subject && <Link to="/quiz-setup" state={{ subject, scorePredictionId: savedForecast.id }} className="glow-button" style={{ display: 'inline-block', marginTop: '.5rem', textDecoration: 'none' }}>
+            Build a quiz to compare with {Number(savedForecast.score).toFixed(1)}%
+          </Link>}
           {error && <p className="msg-error">{error}</p>}
           {!subject && <p style={{ color: 'var(--text-muted)' }}>Upload a course PDF to choose its classified subject.</p>}
         </section>
@@ -97,10 +138,28 @@ export default function SimulatorPage() {
         <Line data={chart} options={{ responsive: true, plugins: { legend: { display: false } },
           scales: { y: { min: 0, max: 100, ticks: { callback: value => value + '%' } } } }} />
       </section>}
+      {subject && <section className="glass-panel" style={{ marginTop: '1.25rem', padding: '1.5rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '1rem', flexWrap: 'wrap' }}>
+          <div><span className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>CLOSED SCORE LOOP</span>
+            <h2 style={{ fontSize: '1.1rem', marginTop: '.35rem' }}>Forecasts and actual quiz results · {subject}</h2></div>
+          <div style={{ color: 'var(--text-muted)', fontSize: '.78rem' }}>
+            {forecastHistory.metrics?.resolved_count || 0} matched · MAE {forecastHistory.metrics?.mae == null ? '—' : `${forecastHistory.metrics.mae} pts`}
+            {forecastHistory.metrics?.mean_error != null && ` · signed error ${forecastHistory.metrics.mean_error > 0 ? '+' : ''}${forecastHistory.metrics.mean_error} pts`}
+          </div>
+        </div>
+        <p style={{ color: 'var(--text-muted)', fontSize: '.76rem' }}>Positive signed error means the model predicted higher than the actual score. After {result?.calibration_minimum || 5} matched forecasts, the model applies this student's mean residual as a subject-specific bias correction.</p>
+        {forecastHistory.predictions?.length ? <div style={{ display: 'grid', gap: '.5rem', marginTop: '.75rem' }}>
+          {forecastHistory.predictions.slice(0, 8).map(item => <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap', padding: '.65rem .8rem', borderRadius: 8, background: 'rgba(255,255,255,.035)' }}>
+            <span style={{ color: 'var(--on-surface-variant)', fontSize: '.82rem' }}>#{item.id} · predicted {Number(item.predicted_score).toFixed(1)}% · {item.created_at}</span>
+            <span style={{ color: 'var(--text-muted)', fontSize: '.82rem' }}>{item.actual_score == null ? 'Waiting for a quiz result' : `actual ${Number(item.actual_score).toFixed(1)}% · error ${item.prediction_error > 0 ? '+' : ''}${Number(item.prediction_error).toFixed(1)} pts`}</span>
+          </div>)}
+        </div> : <p style={{ color: 'var(--text-muted)', fontSize: '.82rem', marginTop: '.75rem' }}>Record a forecast to compare it with a later quiz result.</p>}
+      </section>}
       <p style={{ color: 'var(--text-muted)', fontSize: '.76rem', marginTop: '1.25rem' }}>
-        Features use actual linked session records: duration, study hour, subject difficulty, sleep and quality check-ins,
-        learned readiness when available, recorded academic workload, commute deviation, and prior subject quiz average.
-        Missing optional measurements are imputed from this student's observed training rows.
+        Scenario controls are subject, planned study hour, duration, and quiz difficulty. The model also uses each linked attempt's
+        recorded sleep duration, fatigue-derived readiness when available, academic workload, commute deviation, prior average
+        quiz score for this subject. Sleep, workload, and commute features are optional; missing values are imputed from this
+        student's training records. At least 10 eligible linked attempts are required for this subject.
       </p>
     </main>
   </div>;

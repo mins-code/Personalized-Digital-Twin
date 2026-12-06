@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  generateQuiz, listSyllabuses,
+  generateQuiz, listSyllabuses, listScorePredictions,
   saveSummary, summarizeMaterial,
 } from '../api';
 import NoiseOverlay from '../components/NoiseOverlay';
@@ -12,7 +12,7 @@ export default function QuizSetupPage() {
   const linkedSession = location.state?.studySession || null;
   const linkedSessionId = location.state?.studySessionId || null;
   const [topic, setTopic] = useState(linkedSession?.topic || '');
-  const [subject, setSubject] = useState(linkedSession?.subject || '');
+  const [subject, setSubject] = useState(linkedSession?.subject || location.state?.subject || '');
   const [difficulty, setDifficulty] = useState('medium');
   const [quantity, setQuantity] = useState(5);
   const [documents, setDocuments] = useState([]);
@@ -23,6 +23,8 @@ export default function QuizSetupPage() {
   const [loading, setLoading] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [savingSummary, setSavingSummary] = useState(false);
+  const [pendingPredictions, setPendingPredictions] = useState([]);
+  const [scorePredictionId, setScorePredictionId] = useState(location.state?.scorePredictionId || '');
   useEffect(() => {
     listSyllabuses().then(docRes => {
       const files = docRes.data.syllabuses || [];
@@ -31,6 +33,18 @@ export default function QuizSetupPage() {
       setSubject(current => current || subjects[0] || '');
     }).catch(() => setError('Could not load your study library. Check that the backend is running.'));
   }, []);
+  useEffect(() => {
+    if (!subject) { setPendingPredictions([]); setScorePredictionId(''); return; }
+    listScorePredictions(subject).then(response => {
+      const pending = (response.data.predictions || []).filter(item => item.actual_score == null);
+      setPendingPredictions(pending);
+      setScorePredictionId(current => {
+        if (pending.some(item => String(item.id) === String(current))) return current;
+        if (pending.some(item => String(item.id) === String(location.state?.scorePredictionId))) return location.state.scorePredictionId;
+        return pending[0]?.id || '';
+      });
+    }).catch(() => { setPendingPredictions([]); setScorePredictionId(''); });
+  }, [subject, location.state]);
   const subjectDocuments = useMemo(() => documents.filter(file => file.subject === subject), [documents, subject]);
   useEffect(() => setSelected(subjectDocuments.map(file => file.filename)), [subjectDocuments]);
   const toggleFile = filename => setSelected(current =>
@@ -63,7 +77,7 @@ export default function QuizSetupPage() {
       const response = await generateQuiz(topic, subject, selected, quantity, difficulty);
       const studySession = linkedSession ? { ...linkedSession, subject, topic } : null;
       navigate('/quiz', { state: { questions: response.data.questions, topic, subject, difficulty,
-        studySession, studySessionId: linkedSessionId } });
+        studySession, studySessionId: linkedSessionId, scorePredictionId: scorePredictionId || null } });
     } catch (err) { setError(err?.response?.data?.error || 'Gemini could not generate this quiz.'); }
     finally { setLoading(false); }
   };
@@ -83,6 +97,17 @@ export default function QuizSetupPage() {
               {[...new Set(documents.map(file => file.subject).filter(Boolean))].map(value => <option key={value} value={value}>{value}</option>)}
             </select>
           </div>
+          {pendingPredictions.length > 0 && <div style={{ padding: '.9rem 1rem', border: '1px solid rgba(180,145,90,.35)', borderRadius: 10, background: 'rgba(180,145,90,.07)' }}>
+            <label className="label-sm" htmlFor="score-forecast-select">Compare this quiz with a saved score forecast</label>
+            <select id="score-forecast-select" className="ghost-select" value={scorePredictionId}
+              onChange={event => setScorePredictionId(event.target.value)} style={{ marginTop: '.45rem' }}>
+              <option value="">Do not compare with a forecast</option>
+              {pendingPredictions.map(item => <option key={item.id} value={item.id}>
+                Forecast #{item.id}: {Number(item.predicted_score).toFixed(1)}% · {item.created_at}
+              </option>)}
+            </select>
+            <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: '.4rem' }}>The actual quiz score will be linked to the selected forecast and used to calculate its error.</small>
+          </div>}
           <div><label className="label-sm">Topic focus</label>
             <input className="ghost-input" value={topic} onChange={event => setTopic(event.target.value)} placeholder="e.g. virtual memory, cell division" />
           </div>

@@ -8,8 +8,6 @@ export default function StudyLogPage() {
     subject: '',
     duration_min: '',
     sleep_hours: '',
-    sleep_quality: '',
-    rested_rating: '',
   });
   const [meta, setMeta]       = useState(null);
   const [sessions, setSessions] = useState([]);
@@ -17,6 +15,7 @@ export default function StudyLogPage() {
   const [loading, setLoading] = useState(false);
   const [subjects, setSubjects] = useState([]);
   const [savedSessionId, setSavedSessionId] = useState(null);
+  const [selectedSession, setSelectedSession] = useState(null);
 
   useEffect(() => {
     getDashboardMeta().then(res => setMeta(res.data)).catch(() => {});
@@ -26,6 +25,13 @@ export default function StudyLogPage() {
       setSubjects(available);
     }).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!selectedSession) return undefined;
+    const closeOnEscape = event => { if (event.key === 'Escape') setSelectedSession(null); };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [selectedSession]);
 
   const handleChange = e => {
     setSavedSessionId(null);
@@ -42,6 +48,7 @@ export default function StudyLogPage() {
       setMsg({ type: 'success', text: 'Study session recorded and integrated into context.' });
       const res = await getStudySessions();
       setSessions(res.data.sessions || []);
+      getDashboardMeta().then(metaRes => setMeta(metaRes.data)).catch(() => {});
     } catch (err) {
       setMsg({ type: 'error', text: err?.response?.data?.error || 'Failed to save session.' });
     } finally {
@@ -56,7 +63,7 @@ export default function StudyLogPage() {
     }
   };
 
-  const fatigue = meta?.fatigue_status || {};
+  const fatigue = meta?.fatigue_estimate || {};
   const commute = meta?.commute_status || {};
   const workload = meta?.workload_metrics || {};
 
@@ -82,11 +89,12 @@ export default function StudyLogPage() {
           {/* ── Context Signals (Derived from Trained Models & Integrations) ── */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
             <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 10, padding: '1rem' }}>
-              <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Readiness context</span>
+              <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Wearable fatigue context</span>
               <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--accent)', fontSize: '1.05rem' }}>
-                {fatigue.fatigue_label || 'Insufficient data'} {fatigue.readiness_score != null ? `(${fatigue.readiness_score}% estimated readiness)` : ''}
+                {fatigue.fatigue_label || 'No estimate yet'}
               </p>
-              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{fatigue.message || fatigue.model_used || 'Add manual sleep and restedness check-ins'}</span>
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{fatigue.message || 'Wearable sync is not connected. Optional sleep duration is the only manual fatigue-model input.'}</span>
+              <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '.3rem' }}>{fatigue.features_available || 0}/{fatigue.features_total || 16} model features available · {fatigue.confidence == null ? 'no confidence estimate' : `${fatigue.confidence}% class confidence`}</span>
             </div>
 
             <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 10, padding: '1rem' }}>
@@ -132,15 +140,11 @@ export default function StudyLogPage() {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '1rem' }}>
-              <div><label className="label-sm" style={{ marginBottom: '.5rem' }}>Sleep last night (hours)</label>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 320px)', gap: '1rem' }}>
+              <div><label className="label-sm" style={{ marginBottom: '.5rem' }}>Sleep last night (hours, optional)</label>
                 <input className="ghost-input" name="sleep_hours" type="number" min="0" max="18" step="0.5" placeholder="Optional" value={form.sleep_hours} onChange={handleChange} /></div>
-              <div><label className="label-sm" style={{ marginBottom: '.5rem' }}>Sleep quality (1–5)</label>
-                <select className="ghost-select" name="sleep_quality" value={form.sleep_quality} onChange={handleChange}><option value="">Optional</option>{[1,2,3,4,5].map(v => <option key={v} value={v}>{v}</option>)}</select></div>
-              <div><label className="label-sm" style={{ marginBottom: '.5rem' }}>How rested? (1–5)</label>
-                <select className="ghost-select" name="rested_rating" value={form.rested_rating} onChange={handleChange}><option value="">Optional</option>{[1,2,3,4,5].map(v => <option key={v} value={v}>{v}</option>)}</select></div>
             </div>
-            <p style={{ color: 'var(--text-muted)', fontSize: '.76rem', marginTop: '-1rem' }}>Sleep and restedness are optional. The personal readiness model trains only when all three are recorded.</p>
+            <p style={{ color: 'var(--text-muted)', fontSize: '.76rem', marginTop: '-1rem' }}>Without a connected wearable, you can enter sleep duration only. It maps to the models sleep-duration feature; heart rate, activity, and other wearable features cannot be entered manually. Missing features are handled by the trained models imputer.</p>
 
             {msg.text && (
               <p className={msg.type === 'error' ? 'msg-error' : 'msg-success'} style={{ textAlign: 'center' }}>
@@ -162,21 +166,53 @@ export default function StudyLogPage() {
           {sessions.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
               {sessions.map(s => (
-                <div key={s.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.65rem 1rem', background: 'rgba(255,255,255,0.03)', borderRadius: 6 }}>
+                <button key={s.id} type="button" onClick={() => setSelectedSession(s)} aria-label={`Review study session for ${s.subject}`}
+                  style={{ display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', padding: '0.75rem 1rem', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 8, color: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
                   <div>
                     <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>{s.subject}</span>
-                    <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-muted)' }}>Recorded on {s.created_at}</span>
+                    <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-muted)' }}>Recorded {s.created_at} · Click to review session</span>
                   </div>
                   <span style={{ fontSize: '0.85rem', color: 'var(--accent)', fontWeight: 600 }}>
-                    {s.duration_min} mins
+                    {s.duration_min} mins <span aria-hidden="true">↗</span>
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           ) : (
             <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>No study sessions confirmed yet.</p>
           )}
         </div>
+
+        {selectedSession && <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedSession(null); }}
+          style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', padding: '1rem', background: 'rgba(0,0,0,.72)', backdropFilter: 'blur(7px)' }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="session-detail-title" className="glass-panel"
+            style={{ width: 'min(760px, 100%)', maxHeight: '88vh', overflowY: 'auto', borderRadius: 'var(--radius-2xl)', padding: 'clamp(1.2rem, 4vw, 2rem)', boxShadow: '0 24px 90px rgba(0,0,0,.55)' }}>
+            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', marginBottom: '1.25rem' }}>
+              <div>
+                <span className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>CONFIRMED STUDY SESSION</span>
+                <h2 id="session-detail-title" style={{ fontFamily: 'Newsreader, serif', fontSize: '2rem', color: 'var(--primary)', marginTop: '.25rem' }}>{selectedSession.subject}</h2>
+                <p style={{ color: 'var(--text-muted)', fontSize: '.8rem', marginTop: '.25rem' }}>Review the details recorded for this session.</p>
+              </div>
+              <button type="button" className="secondary-button" onClick={() => setSelectedSession(null)} aria-label="Close session details">Close</button>
+            </header>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '.75rem' }}>
+              {[
+                ['Subject', selectedSession.subject],
+                ['Topic / chapter', selectedSession.topic],
+                ['Active study duration', selectedSession.duration_min == null ? null : `${selectedSession.duration_min} minutes`],
+                ['Session start', selectedSession.start_time],
+                ['Saved at', selectedSession.created_at],
+                ['Sleep last night', selectedSession.sleep_hours == null ? null : `${selectedSession.sleep_hours} hours`],
+                ['Sleep quality', selectedSession.sleep_quality == null ? null : `${selectedSession.sleep_quality} / 5`],
+                ['How rested', selectedSession.rested_rating == null ? null : `${selectedSession.rested_rating} / 5`],
+                ['Subject difficulty', selectedSession.subject_difficulty == null ? null : `${selectedSession.subject_difficulty} / 5`],
+              ].map(([label, value]) => <div key={label} style={{ padding: '.85rem 1rem', borderRadius: 9, background: 'rgba(255,255,255,.045)', border: '1px solid rgba(255,255,255,.07)' }}>
+                <span className="label-sm" style={{ fontSize: '.65rem' }}>{label}</span>
+                <div style={{ color: value ? 'var(--on-surface-variant)' : 'var(--text-muted)', marginTop: '.35rem', overflowWrap: 'anywhere' }}>{value || 'Not recorded'}</div>
+              </div>)}
+            </div>
+          </section>
+        </div>}
 
       </main>
     </div>

@@ -1,37 +1,109 @@
 import json
+import threading
+from pathlib import Path
 from typing import Dict, Any, List
+import joblib
+import pandas as pd
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-# Fatigue Model 16 features list defined in train_random_forest.py
-READINESS_MIN_SAMPLES = 10
+# Subject score model thresholds and wearable fatigue model contract.
 SCORE_MIN_SAMPLES = 10
+SCORE_CALIBRATION_MIN_SAMPLES = 5
 SCORE_FEATURES = ("study_duration_hrs", "study_hour", "subject_difficulty", "sleep_hours",
-                  "sleep_quality", "readiness_score", "workload_score", "commute_deviation", "prior_subject_score")
+                  "sleep_quality", "readiness_score", "workload_score", "commute_deviation", "prior_subject_score",
+                  "prior_perceived_difficulty")
+
+FATIGUE_FEATURES = (
+    "sleep_duration_min", "sleep_efficiency_pct", "sleep_fragmentation_index",
+    "sleep_onset_latency_min", "total_steps", "active_minutes", "mvpa_minutes",
+    "sedentary_minutes", "peak_activity_intensity", "resting_hr_bpm", "hr_mean_bpm",
+    "hr_range_bpm", "hr_elevation_ratio", "hr_high_intensity_frac",
+    "hr_temporal_consistency", "fitbit_wear_fraction",
+)
+FATIGUE_LABELS = ("Not at all", "A little bit", "Somewhat", "Quite a bit", "Very much")
+FATIGUE_MODEL_PATH = Path(__file__).resolve().parents[1] / "fatigue_model" / "models" / "random_forest_model.joblib"
+_FATIGUE_MODEL = None
+_FATIGUE_MODEL_ERROR = None
+_FATIGUE_MODEL_LOCK = threading.Lock()
+
+def _load_fatigue_model():
+    global _FATIGUE_MODEL, _FATIGUE_MODEL_ERROR
+    if _FATIGUE_MODEL is not None or _FATIGUE_MODEL_ERROR is not None:
+        return _FATIGUE_MODEL
+    with _FATIGUE_MODEL_LOCK:
+        if _FATIGUE_MODEL is not None or _FATIGUE_MODEL_ERROR is not None:
+            return _FATIGUE_MODEL
+        try:
+            if not FATIGUE_MODEL_PATH.is_file():
+                raise FileNotFoundError(f"Trained fatigue model not found at {FATIGUE_MODEL_PATH}")
+            _FATIGUE_MODEL = joblib.load(FATIGUE_MODEL_PATH)
+        except Exception as exc:
+            _FATIGUE_MODEL_ERROR = str(exc)
+    return _FATIGUE_MODEL
 
 
-def estimate_fatigue(history: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Fit an individual readiness model only from real sleep and restedness check-ins."""
-    rows = [r for r in history if r.get("sleep_hours") is not None and r.get("sleep_quality") is not None
-            and r.get("rested_rating") is not None]
-    if len(rows) < READINESS_MIN_SAMPLES:
-        return {"data_status": "insufficient_data", "readiness_score": None, "model_used": None,
-                "training_samples": len(rows), "retrain_after": READINESS_MIN_SAMPLES,
-                "message": f"Add {READINESS_MIN_SAMPLES - len(rows)} more sleep and restedness check-ins to train your personal readiness model."}
-    model = make_pipeline(SimpleImputer(strategy="median", add_indicator=True), StandardScaler(), Ridge(alpha=1.0))
-    model.fit([[r["sleep_hours"], r["sleep_quality"]] for r in rows], [r["rested_rating"] for r in rows])
-    latest = rows[0]
-    score = max(1.0, min(5.0, float(model.predict([[latest["sleep_hours"], latest["sleep_quality"]]])[0])))
-    return {"data_status": "personalized_model", "readiness_score": round((score - 1) * 25, 1),
-            "rested_rating_estimate": round(score, 2), "model_used": "Per-student Ridge regression",
-            "training_samples": len(rows), "retrain_after": len(rows) + 1,
-            "message": "Refit from this student's recorded check-ins."}
+def predict_wearable_fatigue(features: Dict[str, Any], feature_sources: Dict[str, str] = None,
+                             record_date: str = None) -> Dict[str, Any]:
+    """Run the existing wearable-trained 16-feature fatigue classifier.
+
+    Missing wearable features use the median imputer inside the fitted pipeline.
+    Coverage is returned explicitly so manual-only predictions are not presented
+    as if all wearable measurements were available.
+    """
+    values = {name: features.get(name) for name in FATIGUE_FEATURES}
+    available = [name for name, value in values.items() if value is not None]
+    source_map = feature_sources or {}
+    base = {
+        "model_used": "Pretrained Random Forest from the wearable fatigue dataset",
+        "target": "Self-reported tired yesterday category (5 levels)",
+        "features_available": len(available),
+        "features_total": len(FATIGUE_FEATURES),
+        "coverage_percent": round(100 * len(available) / len(FATIGUE_FEATURES), 1),
+        "available_features": available,
+        "feature_sources": sorted(set(source_map.get(name, "wearable") for name in available)),
+        "record_date": record_date,
+        "experimental": True,
+    }
+    if not available:
+        return {"status": "insufficient_data", "fatigue_label": None, "confidence": None,
+                **base, "message": "Connect a wearable or enter sleep duration manually to provide a trained model input."}
+    model = _load_fatigue_model()
+    if model is None:
+        return {"status": "model_unavailable", "fatigue_label": None, "confidence": None,
+                **base, "message": f"The trained fatigue model could not be loaded: {_FATIGUE_MODEL_ERROR}"}
+    try:
+        frame = pd.DataFrame([values], columns=list(FATIGUE_FEATURES))
+        probabilities = model.predict_proba(frame)[0]
+        classes = [int(value) for value in model.named_steps["clf"].classes_]
+        class_probabilities = {FATIGUE_LABELS[code]: round(float(prob), 4)
+                               for code, prob in zip(classes, probabilities)}
+        predicted_code = int(model.predict(frame)[0])
+    except Exception as exc:
+        return {"status": "model_error", "fatigue_label": None, "confidence": None,
+                **base, "message": f"The trained fatigue model could not process these features: {exc}"}
+    return {"status": "prediction", "fatigue_label": FATIGUE_LABELS[predicted_code],
+            "fatigue_code": predicted_code,
+            "confidence": round(float(probabilities[classes.index(predicted_code)]) * 100, 1),
+            "class_probabilities": class_probabilities,
+            **base,
+            "message": "Experimental estimate from the trained wearable-feature model. Missing inputs were median-imputed by its training pipeline."}
 
 
-def predict_subject_score(attempts: List[Dict[str, Any]], scenario: Dict[str, Any]) -> Dict[str, Any]:
+def predict_subject_score(attempts: List[Dict[str, Any]], scenario: Dict[str, Any],
+                         calibration_bias: float = 0.0, calibration_samples: int = 0) -> Dict[str, Any]:
     """Fit a student-and-subject score model from linked quiz/session outcome rows."""
+    model_info = {
+        "model": "Per-student, per-subject Ridge regression",
+        "training_features": list(SCORE_FEATURES),
+        "required_features": list(SCORE_FEATURES[:3]),
+        "target": "observed quiz score (0-100)",
+        "retrain_policy": "Refit on each prediction request using all eligible linked attempts for this student and subject.",
+        "calibration_samples": calibration_samples,
+        "calibration_minimum": SCORE_CALIBRATION_MIN_SAMPLES,
+    }
     valid = []
     for attempt in attempts:
         try:
@@ -44,23 +116,31 @@ def predict_subject_score(attempts: List[Dict[str, Any]], scenario: Dict[str, An
     if len(valid) < SCORE_MIN_SAMPLES:
         return {"status": "insufficient_data", "score": None, "training_samples": len(valid),
                 "minimum_samples": SCORE_MIN_SAMPLES,
+                **model_info,
                 "message": f"This subject needs {SCORE_MIN_SAMPLES - len(valid)} more linked quiz attempts before its model can train."}
     x = [[row.get(k) for k in SCORE_FEATURES] for row, _ in valid]
     y = [score for _, score in valid]
     model = make_pipeline(SimpleImputer(strategy="median", add_indicator=True), StandardScaler(), Ridge(alpha=1.0))
     model.fit(x, y)
-    score = max(0.0, min(100.0, float(model.predict([[scenario.get(k) for k in SCORE_FEATURES]])[0])))
+    raw_score = max(0.0, min(100.0, float(model.predict([[scenario.get(k) for k in SCORE_FEATURES]])[0])))
+    applied_bias = calibration_bias if calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES else 0.0
+    score = max(0.0, min(100.0, raw_score + applied_bias))
     hours = list(range(8, 23))
     sweep_rows = []
     for hour in hours:
         candidate = dict(scenario)
         candidate['study_hour'] = hour
         sweep_rows.append([candidate.get(k) for k in SCORE_FEATURES])
-    sweep_scores = [round(max(0.0, min(100.0, float(v))), 1) for v in model.predict(sweep_rows)]
+    sweep_scores = [round(max(0.0, min(100.0, float(v) + applied_bias)), 1)
+                    for v in model.predict(sweep_rows)]
     return {"status": "personalized_subject_model", "score": round(score, 1),
+            "raw_score": round(raw_score, 1),
+            "bias_correction": round(applied_bias, 2),
+            "calibration_applied": calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES,
             "training_samples": len(valid), "minimum_samples": SCORE_MIN_SAMPLES,
+            **model_info,
             "sweep_labels": [f"{h:02d}:00" for h in hours], "sweep_scores": sweep_scores,
-            "model": "Per-student, per-subject Ridge regression; refit on every prediction request."}
+            "model_description": "Ridge regression refit on every prediction request."}
 
 def calculate_workload_metrics(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
@@ -100,14 +180,11 @@ def calculate_workload_metrics(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 def recommend_study_windows(
-    events: List[Dict[str, Any]], 
-    fatigue_info: Dict[str, Any], 
-    commute_info: Dict[str, Any]
+    events: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """
-    Study-Time Recommendation Engine (PRD Section 6.11)
-    Filters occupied hours (classes, commute) and ranks candidate free windows
-    using predicted cognitive readiness and circadian peak effectiveness.
+    Return candidate study windows that do not conflict with saved academic events.
+    This is a schedule availability helper, not a sleep or fatigue prediction model.
     """
     occupied_hours = set()
 

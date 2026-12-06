@@ -66,11 +66,19 @@ def init_db():
         sleep_duration_min REAL,
         sleep_efficiency_pct REAL,
         sleep_onset_latency_min REAL,
+        sleep_fragmentation_index REAL,
         total_steps REAL,
         active_minutes REAL,
+        mvpa_minutes REAL,
+        sedentary_minutes REAL,
+        peak_activity_intensity REAL,
         resting_hr_bpm REAL,
         hr_mean_bpm REAL,
-        fitbit_wear_fraction REAL DEFAULT 0.95,
+        hr_range_bpm REAL,
+        hr_elevation_ratio REAL,
+        hr_high_intensity_frac REAL,
+        hr_temporal_consistency REAL,
+        fitbit_wear_fraction REAL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
@@ -126,10 +134,35 @@ def init_db():
         linked_study_id INTEGER,
         subject TEXT,
         feature_snapshot TEXT,
+        perceived_difficulty REAL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
     ''')
+
+    # 6b. Explicit next-quiz predictions and their eventual observed outcomes.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS score_predictions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        predicted_score REAL NOT NULL,
+        raw_predicted_score REAL NOT NULL,
+        bias_correction REAL NOT NULL DEFAULT 0,
+        training_samples INTEGER NOT NULL,
+        scenario_snapshot TEXT NOT NULL,
+        model_name TEXT NOT NULL,
+        actual_score REAL,
+        prediction_error REAL,
+        absolute_error REAL,
+        quiz_attempt_id INTEGER UNIQUE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        resolved_at TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id),
+        FOREIGN KEY (quiz_attempt_id) REFERENCES quiz_attempts(id)
+    )
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_score_predictions_user_subject ON score_predictions(user_id, subject, id)')
 
     # 7. Syllabuses / PDF Study Material (PRD Section 6.6)
     cursor.execute('''
@@ -179,6 +212,7 @@ def init_db():
             'linked_study_id': 'INTEGER',
             'subject': 'TEXT',
             'feature_snapshot': 'TEXT',
+            'perceived_difficulty': 'REAL',
         },
         'syllabuses': {
             'category': "TEXT DEFAULT 'syllabus'",
@@ -190,6 +224,17 @@ def init_db():
             'sleep_quality': 'INTEGER',
             'rested_rating': 'INTEGER',
             'subject_difficulty': 'REAL',
+        },
+        'health_records': {
+            'sleep_fragmentation_index': 'REAL',
+            'mvpa_minutes': 'REAL',
+            'sedentary_minutes': 'REAL',
+            'peak_activity_intensity': 'REAL',
+            'hr_range_bpm': 'REAL',
+            'hr_elevation_ratio': 'REAL',
+            'hr_high_intensity_frac': 'REAL',
+            'hr_temporal_consistency': 'REAL',
+            'fitbit_wear_fraction': 'REAL',
         },
     }
     for table, columns in required_columns.items():

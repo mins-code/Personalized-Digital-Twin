@@ -10,7 +10,8 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 
 from db import init_db, get_db, hash_password, check_password
-from models import estimate_fatigue, calculate_workload_metrics, recommend_study_windows, predict_subject_score
+from models import (FATIGUE_FEATURES, predict_wearable_fatigue, calculate_workload_metrics, recommend_study_windows,
+                    predict_subject_score, SCORE_CALIBRATION_MIN_SAMPLES)
 from rag_engine import (
     extract_text_from_pdf, extract_pdf_chunks, generate_quiz_questions, summarize_text, classify_document,
     index_document, indexed_chunk_count, retrieve_indexed_chunks, delete_indexed_document,
@@ -73,14 +74,10 @@ def parse_study_session(data):
                 raise ValueError()
             return int(val) if integer else val
         sleep_hours = optional_number('sleep_hours', 0, 18)
-        sleep_quality = optional_number('sleep_quality', 1, 5, True)
-        rested_rating = optional_number('rested_rating', 1, 5, True)
-        subject_difficulty = optional_number('subject_difficulty', 1, 5)
     except (TypeError, ValueError):
         raise ValueError('Check duration (1–600 min), sleep (0–18 h), and 1–5 ratings.')
     return {'subject': subject, 'topic': topic, 'duration_min': duration, 'sleep_hours': sleep_hours,
-            'sleep_quality': sleep_quality, 'rested_rating': rested_rating,
-            'subject_difficulty': subject_difficulty}
+            'sleep_quality': None, 'rested_rating': None, 'subject_difficulty': None}
 
 
 def insert_study_session(conn, user_id, values):
@@ -91,6 +88,28 @@ def insert_study_session(conn, user_id, values):
     ''', (user_id, values['subject'], values['topic'], values['duration_min'], values['sleep_hours'],
           values['sleep_quality'], values['rested_rating'], values['subject_difficulty']))
     return cur.lastrowid
+
+
+def get_fatigue_estimate(conn, user_id):
+    """Use latest recorded wearable features; manual sleep supplies duration only."""
+    columns = ', '.join(FATIGUE_FEATURES)
+    row = conn.execute(
+        f'SELECT record_date, {columns} FROM health_records WHERE user_id = ? ORDER BY record_date DESC, id DESC LIMIT 1',
+        (user_id,)
+    ).fetchone()
+    features = {name: (row[name] if row else None) for name in FATIGUE_FEATURES}
+    sources = {name: 'wearable' for name, value in features.items() if value is not None}
+    record_date = row['record_date'] if row else None
+    if features['sleep_duration_min'] is None:
+        manual_sleep = conn.execute(
+            'SELECT sleep_hours, date(start_time) AS record_date FROM study_sessions WHERE user_id = ? AND sleep_hours IS NOT NULL ORDER BY start_time DESC, id DESC LIMIT 1',
+            (user_id,)
+        ).fetchone()
+        if manual_sleep:
+            features['sleep_duration_min'] = float(manual_sleep['sleep_hours']) * 60
+            sources['sleep_duration_min'] = 'manual sleep duration'
+            record_date = manual_sleep['record_date']
+    return predict_wearable_fatigue(features, sources, record_date)
 
 
 def quiz_difficulty_level(value):
@@ -285,15 +304,10 @@ def dashboard_meta():
     ).fetchone()
     commute_dict = dict(commute) if commute else {}
 
-    # Personal readiness is fit only from the student's real manual sleep/restedness records.
-    readiness_history = [dict(r) for r in conn.execute(
-        'SELECT sleep_hours, sleep_quality, rested_rating FROM study_sessions WHERE user_id = ? ORDER BY id DESC',
-        (user['id'],)
-    ).fetchall()]
-    fatigue_status = estimate_fatigue(readiness_history)
+    fatigue_estimate = get_fatigue_estimate(conn, user['id'])
 
     # 5. Study Time Recommendation Engine (PRD Section 6.11)
-    recommended_windows = recommend_study_windows(events_list, fatigue_status, commute_dict)
+    recommended_windows = recommend_study_windows(events_list)
     best_time = recommended_windows[0]['start_time'] if recommended_windows else None
 
     # 6. Count study sessions & progress
@@ -308,7 +322,7 @@ def dashboard_meta():
         'best_time': best_time,
         'log_count': session_count,
         'progress_percentage': progress_percentage,
-        'fatigue_status': fatigue_status,
+        'fatigue_estimate': fatigue_estimate,
         'workload_metrics': workload,
         'commute_status': commute_dict,
         'recommended_windows': recommended_windows[:4]
@@ -481,12 +495,18 @@ def predict_instant():
     latest_session = conn.execute('''
         SELECT * FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1
     ''', (user['id'], subject)).fetchone()
-    readiness_history = [dict(r) for r in conn.execute(
-        'SELECT sleep_hours, sleep_quality, rested_rating FROM study_sessions WHERE user_id = ? ORDER BY id DESC',
-        (user['id'],)
-    ).fetchall()]
+    fatigue_estimate = get_fatigue_estimate(conn, user['id'])
     events = [dict(e) for e in conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()]
     commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
+    prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL', (user['id'], subject)).fetchone()['value']
+    calibration = conn.execute('''
+        SELECT COUNT(*) AS n, AVG(prediction_error) AS mean_error
+        FROM score_predictions WHERE user_id = ? AND subject = ? AND actual_score IS NOT NULL
+    ''', (user['id'], subject)).fetchone()
+    calibration_samples = int(calibration['n'] or 0)
+    # prediction_error is predicted - actual; subtract its historical mean to
+    # correct a consistent over- or under-estimate for this student and subject.
+    calibration_bias = -float(calibration['mean_error'] or 0.0)
     conn.close()
     if not latest_session:
         return jsonify({'status': 'insufficient_data', 'score': None, 'training_samples': len(attempts),
@@ -502,16 +522,74 @@ def predict_instant():
                      'subject_difficulty': float(difficulty_value)})
     scenario.setdefault('sleep_hours', latest_session['sleep_hours'])
     scenario.setdefault('sleep_quality', latest_session['sleep_quality'])
-    scenario.setdefault('readiness_score', estimate_fatigue(readiness_history)['readiness_score'])
+    scenario.setdefault('readiness_score', (100.0 * (4 - fatigue_estimate['fatigue_code']) / 4
+                                           if fatigue_estimate.get('fatigue_code') is not None else None))
     scenario.setdefault('workload_score', calculate_workload_metrics(events)['workload_score'])
     scenario.setdefault('commute_deviation', commute['deviation_min'] if commute else None)
     previous_scores = [float(a['score']) for a in attempts]
     scenario.setdefault('prior_subject_score', sum(previous_scores) / len(previous_scores) if previous_scores else None)
-    result = predict_subject_score(attempts, scenario)
+    scenario.setdefault('prior_perceived_difficulty', float(prior_difficulty) if prior_difficulty is not None else None)
+    result = predict_subject_score(attempts, scenario, calibration_bias, calibration_samples)
+    prediction_id = None
+    if data.get('record_prediction') and result.get('status') == 'personalized_subject_model':
+        conn = get_db()
+        cur = conn.execute('''
+            INSERT INTO score_predictions
+                (user_id, subject, predicted_score, raw_predicted_score, bias_correction,
+                 training_samples, scenario_snapshot, model_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (user['id'], subject, result['score'], result['raw_score'], result['bias_correction'],
+              result['training_samples'], json.dumps(scenario), 'Ridge-per-student-subject-v1'))
+        prediction_id = cur.lastrowid
+        conn.commit()
+        conn.close()
     return jsonify({
         **result, 'subject': subject, 'scenario': scenario,
         'model': 'Per-student, per-subject Ridge regression',
-        'retrain_policy': 'Refit automatically on each request from all linked quiz attempts for this subject.'
+        'retrain_policy': 'Refit automatically on each request from all linked quiz attempts for this subject.',
+        'prediction_id': prediction_id,
+        'calibration_minimum': SCORE_CALIBRATION_MIN_SAMPLES,
+    })
+
+
+@app.route('/api/score-predictions', methods=['GET'])
+def score_predictions_api():
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    subject = str(request.args.get('subject') or '').strip()
+    conn = get_db()
+    if subject:
+        rows = conn.execute('''
+            SELECT id, subject, predicted_score, raw_predicted_score, bias_correction,
+                   training_samples, actual_score, prediction_error, absolute_error,
+                   quiz_attempt_id, created_at, resolved_at
+            FROM score_predictions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 50
+        ''', (user['id'], subject)).fetchall()
+        metrics = conn.execute('''
+            SELECT COUNT(*) AS resolved_count, AVG(absolute_error) AS mae,
+                   AVG(prediction_error) AS mean_error
+            FROM score_predictions WHERE user_id = ? AND subject = ? AND actual_score IS NOT NULL
+        ''', (user['id'], subject)).fetchone()
+    else:
+        rows = conn.execute('''
+            SELECT id, subject, predicted_score, raw_predicted_score, bias_correction,
+                   training_samples, actual_score, prediction_error, absolute_error,
+                   quiz_attempt_id, created_at, resolved_at
+            FROM score_predictions WHERE user_id = ? ORDER BY id DESC LIMIT 50
+        ''', (user['id'],)).fetchall()
+        metrics = conn.execute('''
+            SELECT COUNT(*) AS resolved_count, AVG(absolute_error) AS mae,
+                   AVG(prediction_error) AS mean_error
+            FROM score_predictions WHERE user_id = ? AND actual_score IS NOT NULL
+        ''', (user['id'],)).fetchone()
+    conn.close()
+    return jsonify({
+        'predictions': [dict(row) for row in rows],
+        'metrics': {'resolved_count': metrics['resolved_count'] or 0,
+                    'mae': round(metrics['mae'], 2) if metrics['mae'] is not None else None,
+                    'mean_error': round(metrics['mean_error'], 2) if metrics['mean_error'] is not None else None},
+        'calibration_minimum': SCORE_CALIBRATION_MIN_SAMPLES,
     })
 
 # ── Syllabus & PDF Management (PRD Section 6.6) ────────────────────
@@ -802,6 +880,14 @@ def submit_quiz_score():
     topic = str(data.get('topic') or 'Assessment')[:200]
     difficulty = str(data.get('difficulty') or 'medium')
     subject = str(data.get('subject') or '').strip()[:100]
+    perceived_difficulty = data.get('perceived_difficulty')
+    try:
+        perceived_difficulty = (None if perceived_difficulty in (None, '')
+                                else float(perceived_difficulty))
+        if perceived_difficulty is not None and not 1 <= perceived_difficulty <= 5:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Perceived quiz difficulty must be between 1 and 5.'}), 400
     linked_session_id = None
     feature_snapshot = None
     conn = get_db()
@@ -823,15 +909,14 @@ def submit_quiz_score():
                 raise ValueError('Quiz subject and study-session subject do not match.')
             subject = values['subject']
             linked_session_id = insert_study_session(conn, user['id'], values)
-            readiness_history = [dict(r) for r in conn.execute(
-                'SELECT sleep_hours, sleep_quality, rested_rating FROM study_sessions WHERE user_id = ? ORDER BY id DESC',
-                (user['id'],)
-            ).fetchall()]
-            readiness_score = estimate_fatigue(readiness_history)['readiness_score']
+            fatigue_estimate = get_fatigue_estimate(conn, user['id'])
+            readiness_score = (100.0 * (4 - fatigue_estimate['fatigue_code']) / 4
+                               if fatigue_estimate.get('fatigue_code') is not None else None)
             events = [dict(r) for r in conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()]
             workload = calculate_workload_metrics(events)
             commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
             prior = conn.execute('SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?', (user['id'], subject)).fetchone()['score']
+            prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL', (user['id'], subject)).fetchone()['value']
             feature_snapshot = json.dumps({
                 'study_duration_hrs': float(values['duration_min']) / 60,
                 'study_hour': datetime.now().hour,
@@ -842,6 +927,7 @@ def submit_quiz_score():
                 'workload_score': workload['workload_score'],
                 'commute_deviation': commute['deviation_min'] if commute else None,
                 'prior_subject_score': float(prior) if prior is not None else None,
+                'prior_perceived_difficulty': float(prior_difficulty) if prior_difficulty is not None else None,
             })
         elif subject:
             # A quiz started from Study tools still belongs to the latest confirmed
@@ -859,11 +945,10 @@ def submit_quiz_score():
             workload = calculate_workload_metrics(events)
             commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
             prior = conn.execute('SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?', (user['id'], subject)).fetchone()['score']
-            readiness_history = [dict(r) for r in conn.execute(
-                'SELECT sleep_hours, sleep_quality, rested_rating FROM study_sessions WHERE user_id = ? ORDER BY id DESC',
-                (user['id'],)
-            ).fetchall()]
-            readiness_score = estimate_fatigue(readiness_history)['readiness_score']
+            prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL', (user['id'], subject)).fetchone()['value']
+            fatigue_estimate = get_fatigue_estimate(conn, user['id'])
+            readiness_score = (100.0 * (4 - fatigue_estimate['fatigue_code']) / 4
+                               if fatigue_estimate.get('fatigue_code') is not None else None)
             hour_row = conn.execute("SELECT CAST(strftime('%H', ?) AS INTEGER) AS hour", (values['start_time'],)).fetchone()
             feature_snapshot = json.dumps({
                 'study_duration_hrs': float(values['duration_min']) / 60,
@@ -874,11 +959,49 @@ def submit_quiz_score():
                 'workload_score': workload['workload_score'],
                 'commute_deviation': commute['deviation_min'] if commute else None,
                 'prior_subject_score': float(prior) if prior is not None else None,
+                'prior_perceived_difficulty': float(prior_difficulty) if prior_difficulty is not None else None,
             })
-        conn.execute('''
-            INSERT INTO quiz_attempts (user_id, topic, difficulty, score, total_questions, linked_study_id, subject, feature_snapshot)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (user['id'], topic, difficulty, score, total_q, linked_session_id, subject or None, feature_snapshot))
+        prediction_row = None
+        raw_prediction_id = data.get('score_prediction_id')
+        if raw_prediction_id not in (None, ''):
+            try:
+                score_prediction_id = int(raw_prediction_id)
+            except (TypeError, ValueError):
+                raise ValueError('The selected score forecast is invalid.')
+            prediction_row = conn.execute('''
+                SELECT id, subject, predicted_score FROM score_predictions
+                WHERE id = ? AND user_id = ? AND actual_score IS NULL
+            ''', (score_prediction_id, user['id'])).fetchone()
+            if not prediction_row:
+                raise ValueError('This score forecast has already been matched or does not belong to your account.')
+            if not subject or prediction_row['subject'].casefold() != subject.casefold():
+                raise ValueError('The score forecast subject must match the quiz subject.')
+
+        cur = conn.execute('''
+            INSERT INTO quiz_attempts (user_id, topic, difficulty, score, total_questions, linked_study_id, subject, feature_snapshot, perceived_difficulty)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (user['id'], topic, difficulty, score, total_q, linked_session_id, subject or None, feature_snapshot, perceived_difficulty))
+        quiz_attempt_id = cur.lastrowid
+        forecast_feedback = None
+        if prediction_row:
+            prediction_error = float(prediction_row['predicted_score']) - score
+            absolute_error = abs(prediction_error)
+            updated = conn.execute('''
+                UPDATE score_predictions
+                SET actual_score = ?, prediction_error = ?, absolute_error = ?,
+                    quiz_attempt_id = ?, resolved_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND user_id = ? AND actual_score IS NULL
+            ''', (score, prediction_error, absolute_error, quiz_attempt_id,
+                  prediction_row['id'], user['id']))
+            if updated.rowcount != 1:
+                raise ValueError('This forecast was already matched to another quiz result.')
+            forecast_feedback = {
+                'prediction_id': prediction_row['id'],
+                'predicted_score': float(prediction_row['predicted_score']),
+                'actual_score': score,
+                'prediction_error': round(prediction_error, 2),
+                'absolute_error': round(absolute_error, 2),
+            }
         conn.commit()
     except ValueError as exc:
         conn.rollback()
@@ -889,9 +1012,15 @@ def submit_quiz_score():
         conn.close()
         raise
     conn.close()
+    response_message = 'Quiz score and study session saved together.' if linked_session_id else f'Quiz score recorded: {score}%.'
+    if forecast_feedback:
+        direction = 'overestimated' if forecast_feedback['prediction_error'] > 0 else 'underestimated' if forecast_feedback['prediction_error'] < 0 else 'matched'
+        response_message += (f" Forecast comparison: {forecast_feedback['predicted_score']:.1f}% predicted, "
+                             f"{score:.1f}% actual ({direction} by {forecast_feedback['absolute_error']:.1f} points).")
     return jsonify({'success': True, 'new_score': score, 'linked_study_id': linked_session_id,
                     'subject': subject or None,
-                    'message': 'Quiz score and study session saved together.' if linked_session_id else f'Quiz score recorded: {score}%.'})
+                    'forecast_feedback': forecast_feedback,
+                    'message': response_message})
 
 if __name__ == '__main__':
     print("CogniSync Backend Server running on http://localhost:5000")

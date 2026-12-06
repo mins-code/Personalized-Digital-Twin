@@ -62,7 +62,7 @@ Use a text-based course PDF with a clear subject. Scanned image-only PDFs are no
 
 ## 6. Check study log, manual sleep, quiz linking, and score history
 
-1. Open **Study log**. Enter the subject and study duration. You can type any subject; classified PDF subjects appear as suggestions. Choose a topic later in Study tools when creating a summary or quiz. For manual sleep, enter approximate hours slept, choose sleep quality (1–5), and choose how rested you feel (1–5). These are optional and intended for students without a wearable.
+1. Open **Study log**. Enter the subject and study duration. You can type any subject; classified PDF subjects appear as suggestions. Choose a topic later in Study tools when creating a summary or quiz. Without a wearable connection, optional manual sleep duration is the only fatigue-model input; it maps to the model's sleep_duration_min feature.
 2. Select **Confirm & Save Study Session**. Expected: it appears in Recent Confirmed Sessions and is persisted after a refresh.
 3. Select **Test this subject with a quiz** from that study log. Its subject and topic are carried into Study tools; generate and complete the quiz from the matching uploaded PDF.
 4. Submit the quiz. Expected: success message confirms the quiz score and linked study session were saved together.
@@ -83,10 +83,19 @@ Use a text-based course PDF with a clear subject. Scanned image-only PDFs are no
 1. Open **What-if planner**, choose a classified subject, and vary study hour, duration, and subject difficulty.
 2. Before 10 linked quiz attempts exist for that student and subject, expected result is **Not trained** with the remaining sample count. It must not show a fabricated score.
 3. Once 10 eligible, linked quiz attempts exist for that subject, the backend fits a per-student, per-subject Ridge regression model and displays the scenario estimate and time-of-day curve.
-4. Scenario features are study duration, hour, quiz difficulty, sleep hours/quality, personalized readiness when available, recorded academic workload, recorded commute deviation, and the student's previous average score for that subject. Quiz difficulty follows the selected Easy/Medium/Hard value. Optional missing values are median-imputed from that student's eligible training rows. The model target is the observed quiz score; it predicts a next-quiz score, not retention.
+4. Scenario features are study duration, hour, quiz difficulty, optional sleep hours, fatigue-derived readiness when available, recorded academic workload, recorded commute deviation, previous average score for that subject, and prior perceived quiz difficulty when available. The pre-quiz Easy/Medium/Hard choice maps to 1/3/5. Optional missing score-model inputs are median-imputed from that student's eligible training rows. The model target is the observed quiz score; it predicts a next-quiz score, not retention.
 5. The backend refits the model on each prediction request using all eligible linked attempts for the selected subject. It does not wait for a background schedule or silently use another subject's scores.
-6. The fatigue/readiness model uses manual sleep hours and sleep quality as inputs and that student's restedness rating as the training target. It first trains after 10 complete manual check-ins, then refits on each dashboard/model request as new complete check-ins are recorded. Before 10, it reports the number still needed.
-7. Academic workload comes from saved class/exam/deadline events. Commute contribution comes from actual saved commute records. Without those records, the UI says they are unavailable and does not create sensor or route measurements.
+6. Fatigue is estimated by the existing pretrained random forest artifact at fatigue_model/models/random_forest_model.joblib. It uses 16 wearable-derived features and predicts tired_yesterday_code across five categories (Not at all through Very much). Wearable sync is not connected. Optional manually entered sleep duration maps to sleep_duration_min only; no manual heart-rate or activity entry is offered. The model pipeline imputes missing feature values with training medians, and the UI reports feature coverage and class confidence. The fatigue model is pretrained and does not retrain from a student's logs.
+7. After revealing quiz answers, the student can optionally rate perceived quiz difficulty from 1 to 5. The value is saved on that quiz attempt; future snapshots for the same subject use the average of earlier ratings. The pre-quiz Easy/Medium/Hard setting remains the quiz difficulty feature. The score model needs at least 10 eligible linked quiz attempts for the selected subject and refits on each prediction request.
+8. Dashboard study windows are conflict-free slots based on saved academic events; the fatigue estimate does not predict sleep times or change window ranking. Academic workload comes from saved class/exam/deadline events. Commute contribution comes from actual saved commute records. Without those records, the UI says they are unavailable and does not create sensor or route measurements.
+
+### Record and close the score-prediction feedback loop
+
+1. In **What-if planner**, select a subject and set the planned hour, duration, and quiz difficulty. After the per-subject model is available, select **Record this forecast for my next quiz**. CogniSync saves the shown prediction and its input scenario.
+2. Choose **Build a quiz to compare** or open **Study tools** for the same subject. If there are pending forecasts, choose the forecast to compare before generating the quiz.
+3. Complete and submit the quiz. The backend saves the actual score and links it to the selected forecast in the same database transaction. The result message reports the prediction, actual score, and signed/absolute point error.
+4. Return to **What-if planner** for that subject. The forecast history shows pending and resolved predictions, mean absolute error (MAE), and mean signed error (predicted minus actual).
+5. Each later score-model fit includes the newly recorded linked quiz outcome. Once at least five forecasts have been matched, later predictions also apply the mean historical residual as a subject-specific bias correction. The simulator reports whether calibration is active and how many matched outcomes it used.
 
 ## 9. Confirm the endpoint behavior
 
@@ -97,12 +106,13 @@ Use the browser Network panel while completing the flows above. The relevant cal
 - PDF and Gemini RAG: `POST /api/upload-syllabus`, `GET /api/upload-jobs/<job-id>`, `GET /api/syllabuses`, `POST /api/summarize-material`, `POST /api/generate-quiz`
 - Summary library: `GET/POST /api/summaries`, `DELETE /api/summaries/<id>`
 - Quiz record: `POST /api/submit-quiz-score`
-- Subject model: `POST /api/predict-instant`
+- Subject model and explicit forecast save: `POST /api/predict-instant`
+- Forecast history and evaluation: `GET /api/score-predictions?subject=<subject>`
 
 ## Current limitations
 
 - Gemini classification, embedding, summary generation, and question generation require a valid API key and internet access. PDF extraction supports text PDFs; image-only OCR is not implemented. ChromaDB stores vectors and chunk metadata locally so later retrieval does not have to re-extract the PDF.
-- The score and readiness estimates are personalized Ridge regression models with a 10-observation minimum. The minimum reduces meaningless fits but does not guarantee predictive quality; estimates should be treated as experimental until evaluated against more real outcomes.
-- Readiness is a self-report model from manual sleep/restedness entries. Smartwatch/Google Health authorization and ingestion are not connected.
+- The subject score model is a per-student, per-subject Ridge regression with a 10 linked-attempt minimum; it refits for every forecast. The fatigue estimator is a separate pretrained wearable-feature random forest and does not learn from study logs. Both outputs are experimental.
+- Wearable/Google Health authorization and ingestion are not connected. The fatigue estimate may therefore have low feature coverage, and the random forest artifact is excluded from Git by the repository ignore rules; provide the artifact locally to run that classifier.
 - Uploaded timetable PDFs are stored but are not parsed into academic events. Add confirmed events in the calendar flow for workload and conflict-aware windows.
 - Commute records are used only when entered and saved; automatic mobile geofence and Google Maps integration are not connected.

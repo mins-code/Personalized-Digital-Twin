@@ -12,6 +12,7 @@ export default function QuizPage() {
   const difficulty = location.state?.difficulty || 'medium';
   const studySession = location.state?.studySession || null;
   const studySessionId = location.state?.studySessionId || null;
+  const scorePredictionId = location.state?.scorePredictionId || null;
 
   const [answers,  setAnswers]  = useState({});   // { qIdx: optionString }
   const [revealed, setRevealed] = useState(false);
@@ -20,6 +21,7 @@ export default function QuizPage() {
   const [calibrateMsg, setCalibrateMsg] = useState('');
   const [score, setScore] = useState(null);
   const [submitError, setSubmitError] = useState('');
+  const [perceivedDifficulty, setPerceivedDifficulty] = useState('');
 
   const totalQ   = questions.length;
   const answered = Object.keys(answers).length;
@@ -44,7 +46,9 @@ export default function QuizPage() {
     const pct = calculateScore();
     try {
       const res = await submitQuizScore({ score: pct, topic, subject, difficulty, total_questions: totalQ,
-        study_session: studySession, study_session_id: studySessionId });
+        study_session: studySession, study_session_id: studySessionId,
+        score_prediction_id: scorePredictionId,
+        perceived_difficulty: perceivedDifficulty === '' ? null : Number(perceivedDifficulty) });
       setCalibrateMsg(res.data.message || `Score: ${pct}% — Neural calibration complete.`);
       setScore(pct);
       setSubmitted(true);
@@ -139,6 +143,14 @@ export default function QuizPage() {
         {submitError && <p className="msg-error" style={{ textAlign: 'center', marginBottom: '1rem' }}>{submitError}</p>}
         {/* Controls */}
         {!submitted ? (
+          <>
+          {revealed && <div className="glass-panel" style={{ maxWidth: 480, margin: '0 auto 1.25rem', padding: '1rem 1.25rem' }}>
+            <label className="label-sm" htmlFor="perceived-difficulty">How difficult did you find this quiz? (optional)</label>
+            <select id="perceived-difficulty" className="ghost-select" value={perceivedDifficulty} onChange={e => setPerceivedDifficulty(e.target.value)}>
+              <option value="">Skip</option>{[1, 2, 3, 4, 5].map(value => <option key={value} value={value}>{value} / 5</option>)}
+            </select>
+            <small style={{ color: 'var(--text-muted)' }}>Your rating is saved with this attempt and can inform later score forecasts for this subject.</small>
+          </div>}
           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>
             {!revealed ? (
               <button
@@ -160,6 +172,7 @@ export default function QuizPage() {
               </button>
             )}
           </div>
+          </>
         ) : (
           <div style={{
             padding: '2rem', borderRadius: 'var(--radius-2xl)',
