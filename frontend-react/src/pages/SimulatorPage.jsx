@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend } from 'chart.js';
 import { Line } from 'react-chartjs-2';
-import { getDashboardMeta, listSyllabuses, listScorePredictions, predictInstant } from '../api';
+import { getDashboardMeta, listSyllabuses, listScorePredictions, predictInstant, getRetentionScenario } from '../api';
 import NoiseOverlay from '../components/NoiseOverlay';
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 
@@ -10,10 +10,12 @@ export default function SimulatorPage() {
   const [hour, setHour] = useState(new Date().getHours());
   const [duration, setDuration] = useState(1);
   const [difficulty, setDifficulty] = useState(3);
+  const [commuteDuration, setCommuteDuration] = useState('');
   const [subjects, setSubjects] = useState([]);
   const [subject, setSubject] = useState('');
   const [meta, setMeta] = useState(null);
   const [result, setResult] = useState(null);
+  const [retentionScenario, setRetentionScenario] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [savingForecast, setSavingForecast] = useState(false);
@@ -22,7 +24,12 @@ export default function SimulatorPage() {
   const [forecastHistory, setForecastHistory] = useState({ predictions: [], metrics: {} });
   const timer = useRef(null);
   useEffect(() => {
-    getDashboardMeta().then(r => setMeta(r.data)).catch(() => {});
+    getDashboardMeta().then(r => {
+      setMeta(r.data);
+      if (r.data.commute_status?.actual_duration_min != null) {
+        setCommuteDuration(current => current === '' ? String(r.data.commute_status.actual_duration_min) : current);
+      }
+    }).catch(() => {});
     listSyllabuses().then(r => {
       const values = [...new Set((r.data.syllabuses || []).map(file => file.subject).filter(Boolean))];
       setSubjects(values); setSubject(current => current || values[0] || '');
@@ -64,6 +71,17 @@ export default function SimulatorPage() {
     clearTimeout(timer.current); timer.current = setTimeout(run, 250);
     return () => clearTimeout(timer.current);
   }, [run]);
+  useEffect(() => {
+    if (!meta) return undefined;
+    const timeout = setTimeout(() => {
+      getRetentionScenario({ study_hour: hour, study_duration: duration,
+        subject_difficulty: difficulty,
+        commute_duration_min: commuteDuration === '' ? null : Number(commuteDuration) })
+        .then(response => setRetentionScenario(response.data))
+        .catch(() => setRetentionScenario(null));
+    }, 250);
+    return () => clearTimeout(timeout);
+  }, [meta, hour, duration, difficulty, commuteDuration]);
   const chart = result?.sweep_labels?.length ? {
     labels: result.sweep_labels,
     datasets: [{ label: 'Personalized next-quiz score', data: result.sweep_scores, borderColor: 'var(--accent)',
@@ -89,6 +107,34 @@ export default function SimulatorPage() {
         <div className="glass-panel" style={{ padding: '1rem' }}><span className="label-sm">Academic workload</span>
           <p style={{ marginTop: '.5rem', color: 'var(--on-surface-variant)' }}>{workload.load_level || 'No schedule data'} · {workload.workload_score ?? 0}/100</p></div>
       </div>
+      <section className="glass-panel" style={{ padding: '1.25rem 1.5rem', marginBottom: '1.5rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+          <div>
+            <span className="label-sm">OVERALL RETENTION SCENARIO INDEX</span>
+            <h2 style={{ fontFamily: 'Newsreader, serif', fontSize: '1.65rem', margin: '.35rem 0' }}>
+              {retentionScenario?.retention_index == null ? (retentionScenario?.message || 'Waiting for saved context') : `${retentionScenario.retention_index} / 100`}
+            </h2>
+            <p style={{ color: 'var(--text-muted)', fontSize: '.78rem', margin: 0 }}>
+              {retentionScenario?.component_count ?? 0}/{retentionScenario?.component_total ?? 4} real-data components available
+              {retentionScenario?.available_study_hours == null ? '' : ` · ${retentionScenario.available_study_hours}h uncommitted waking time`}
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: '.75rem', flexWrap: 'wrap' }}>
+            {Object.entries(retentionScenario?.components || {}).map(([key, value]) => (
+              <span key={key} style={{ padding: '.5rem .7rem', borderRadius: 8, background: 'rgba(255,255,255,.04)', fontSize: '.72rem', color: 'var(--on-surface-variant)' }}>
+                {key.replaceAll('_', ' ')}: {value}
+              </span>
+            ))}
+          </div>
+        </div>
+        {retentionScenario?.score_model_subjects?.length > 0 && <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: '.45rem' }}>
+          Score context averages {retentionScenario.score_model_subjects.length} trained subject model{retentionScenario.score_model_subjects.length === 1 ? '' : 's'}.
+        </small>}
+        {retentionScenario?.study_time_conflict && <p style={{ color: '#fbbf24', fontSize: '.78rem', marginBottom: 0 }}>The selected study hour overlaps a saved class.</p>}
+        <p style={{ color: 'var(--text-muted)', fontSize: '.72rem', margin: '.8rem 0 0' }}>
+          {retentionScenario?.warning || 'This experimental index combines available model and schedule context. It is not a measured delayed-quiz retention score.'}
+        </p>
+      </section>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 1fr) minmax(280px, .9fr)', gap: '1.25rem', alignItems: 'start' }}>
         <section className="glass-panel" style={{ padding: '1.5rem' }}>
           <label className="label-sm">Subject</label>
@@ -102,6 +148,11 @@ export default function SimulatorPage() {
               <input type="range" min=".5" max="5" step=".5" value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
             <label>Quiz difficulty: {difficulty}/5
               <input type="range" min="1" max="5" step="1" value={difficulty} onChange={e => setDifficulty(Number(e.target.value))} /></label>
+            <label>Scenario commute duration (minutes)
+              <input className="ghost-input" type="number" min="0" max="600" step="5" value={commuteDuration}
+                placeholder="No recorded commute" onChange={e => setCommuteDuration(e.target.value)} />
+              <small style={{ color: 'var(--text-muted)' }}>Starts from the latest saved commute when available. This changes the what-if only.</small>
+            </label>
           </div>
         </section>
         <section className="glass-panel" style={{ padding: '1.5rem', textAlign: 'center' }}>
