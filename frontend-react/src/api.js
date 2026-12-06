@@ -31,10 +31,19 @@ export const getDashboardMeta = () => api.get('/api/dashboard-meta');
 /* ── Timetable & Academic Calendar ──────────────────────── */
 export const getAcademicEvents = () => api.get('/api/academic-events');
 export const addAcademicEvent = (event) => api.post('/api/academic-events', event);
-export const uploadSchedulePDF = (file, category) => {
+export const updateAcademicEvent = (id, event) => api.put(`/api/academic-events/${id}`, event);
+export const deleteAcademicEvent = (id) => api.delete(`/api/academic-events/${id}`);
+export const getAcademicSchedules = () => api.get('/api/academic-schedules');
+export const updateAcademicSchedule = (id, schedule) => api.put(`/api/academic-schedules/${id}`, schedule);
+export const confirmAcademicSchedule = (id, variant) => api.post(`/api/academic-schedules/${id}/confirm`, { variant });
+export const deleteAcademicSchedule = (id) => api.delete(`/api/academic-schedules/${id}`);
+export const addScheduleEvent = (id, event) => api.post(`/api/academic-schedules/${id}/events`, event);
+export const uploadSchedulePDF = (file, category, options = {}) => {
   const fd = new FormData();
   fd.append('file', file);
-  fd.append('category', category); // 'timetable' or 'calendar'
+  fd.append('category', category);
+  if (options.effective_from) fd.append('effective_from', options.effective_from);
+  if (options.effective_to) fd.append('effective_to', options.effective_to);
   return api.post('/api/upload-schedule', fd, {
     headers: { 'Content-Type': 'multipart/form-data' }
   });

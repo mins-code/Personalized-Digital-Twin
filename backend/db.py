@@ -84,6 +84,22 @@ def init_db():
     )
     ''')
 
+    # Imported timetable/calendar documents and their review/activation state.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS academic_schedules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'timetable',
+        filename TEXT NOT NULL,
+        effective_from TEXT,
+        effective_to TEXT,
+        is_active INTEGER DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+
     # 4. Academic Timetable & Calendar Events (PRD Section 6.3 & 6.4)
     # Uploaded via PDF or added/confirmed by student
     cursor.execute('''
@@ -99,6 +115,11 @@ def init_db():
         event_date TEXT,          -- YYYY-MM-DD for one-off exams/deadlines
         is_confirmed INTEGER DEFAULT 1,
         source_doc TEXT,
+        schedule_id INTEGER,
+        schedule_variant TEXT,
+        source_page INTEGER,
+        extraction_confidence REAL,
+        extraction_notes TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
@@ -206,6 +227,11 @@ def init_db():
             'subject': 'TEXT',
             'is_confirmed': 'INTEGER DEFAULT 1',
             'source_doc': 'TEXT',
+            'schedule_id': 'INTEGER',
+            'schedule_variant': "TEXT DEFAULT 'default'",
+            'source_page': 'INTEGER',
+            'extraction_confidence': 'REAL',
+            'extraction_notes': 'TEXT',
         },
         'quiz_attempts': {
             'is_delayed_retention': 'INTEGER DEFAULT 0',

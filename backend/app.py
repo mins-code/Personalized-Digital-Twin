@@ -17,6 +17,7 @@ from rag_engine import (
     index_document, indexed_chunk_count, retrieve_indexed_chunks, delete_indexed_document,
     GeminiConfigurationError, GeminiGenerationError,
 )
+from schedule_engine import extract_schedule, schedule_conflicts
 
 load_dotenv()
 
@@ -110,6 +111,63 @@ def get_fatigue_estimate(conn, user_id):
             sources['sleep_duration_min'] = 'manual sleep duration'
             record_date = manual_sleep['record_date']
     return predict_wearable_fatigue(features, sources, record_date)
+
+
+def load_academic_events(conn, user_id):
+    """Return only confirmed events from active imported schedules and manual entries."""
+    rows = conn.execute('''
+        SELECT e.*, s.effective_from AS valid_from, s.effective_to AS valid_to,
+               s.category AS schedule_category, s.is_active AS schedule_active
+        FROM academic_events e
+        LEFT JOIN academic_schedules s ON s.id = e.schedule_id
+        WHERE e.user_id = ? AND e.is_confirmed = 1
+          AND (e.schedule_id IS NULL OR s.is_active = 1)
+        ORDER BY e.event_date, e.day_of_week, e.start_time, e.id
+    ''', (user_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def validate_academic_event(data, default_type='class'):
+    title = str(data.get('title') or '').strip()[:180]
+    event_type = str(data.get('event_type') or default_type).strip().lower()
+    allowed = {'class', 'internal_assessment', 'semester_exam', 'exam', 'assignment_deadline',
+               'project_deadline', 'deadline', 'holiday', 'other'}
+    if not title or event_type not in allowed:
+        raise ValueError('Enter an event title and a supported academic event type.')
+    def time_value(name):
+        value = data.get(name)
+        if value in (None, ''):
+            return None
+        try:
+            return datetime.strptime(str(value), '%H:%M').strftime('%H:%M')
+        except ValueError:
+            raise ValueError('Event times must use HH:MM 24-hour format.')
+    start_time, end_time = time_value('start_time'), time_value('end_time')
+    if (start_time is None) != (end_time is None) or (start_time and start_time >= end_time):
+        raise ValueError('Enter a valid start time and later end time, or leave both blank.')
+    raw_day = data.get('day_of_week')
+    day_of_week = None if raw_day in (None, '') else int(raw_day)
+    if day_of_week is not None and day_of_week not in range(7):
+        raise ValueError('Choose a weekday from Monday (0) through Sunday (6).')
+    event_date = data.get('event_date') or None
+    if event_date:
+        try:
+            event_date = datetime.strptime(str(event_date), '%Y-%m-%d').date().isoformat()
+        except ValueError:
+            raise ValueError('Event date must use YYYY-MM-DD format.')
+    if event_type == 'class' and day_of_week is None and event_date is None:
+        raise ValueError('A class needs a recurring weekday or a one-off date.')
+    if event_type != 'class' and event_date is None:
+        raise ValueError('A calendar event needs a date.')
+    return {
+        'title': title,
+        'subject': str(data.get('subject') or '').strip()[:120] or None,
+        'event_type': event_type,
+        'day_of_week': day_of_week,
+        'start_time': start_time,
+        'end_time': end_time,
+        'event_date': event_date,
+    }
 
 
 def quiz_difficulty_level(value):
@@ -293,9 +351,7 @@ def dashboard_meta():
 
     conn = get_db()
     # 1. Fetch academic events & compute workload
-    events = conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()
-    events_list = [dict(e) for e in events]
-    workload = calculate_workload_metrics(events_list)
+    events_list = load_academic_events(conn, user['id'])
 
     # 2. Fetch latest commute record
     commute = conn.execute(
@@ -303,6 +359,8 @@ def dashboard_meta():
         (user['id'],)
     ).fetchone()
     commute_dict = dict(commute) if commute else {}
+    workload = calculate_workload_metrics(
+        events_list, commute_duration_min=commute['actual_duration_min'] if commute else None)
 
     fatigue_estimate = get_fatigue_estimate(conn, user['id'])
 
@@ -360,29 +418,78 @@ def manage_academic_events():
     conn = get_db()
     if request.method == 'POST':
         data = request.json or {}
-        title = data.get('title')
-        subject = data.get('subject', 'General')
-        event_type = data.get('event_type', 'class')
-        start_time = data.get('start_time', '10:00')
-        end_time = data.get('end_time', '11:00')
-        event_date = data.get('event_date')
-        day_of_week = data.get('day_of_week', 1)
+        try:
+            event = validate_academic_event(data)
+            cur = conn.execute('''
+                INSERT INTO academic_events
+                    (user_id, title, subject, event_type, day_of_week, start_time, end_time, event_date, is_confirmed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+            ''', (user['id'], event['title'], event['subject'], event['event_type'], event['day_of_week'],
+                  event['start_time'], event['end_time'], event['event_date']))
+            conn.commit()
+            return jsonify({'success': True, 'event_id': cur.lastrowid, 'message': 'Academic event saved and included in workload.'})
+        except (ValueError, TypeError) as exc:
+            conn.rollback()
+            return jsonify({'error': str(exc) or 'Invalid academic event.'}), 400
+        finally:
+            conn.close()
 
-        conn.execute('''
-            INSERT INTO academic_events (user_id, title, subject, event_type, day_of_week, start_time, end_time, event_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (user['id'], title, subject, event_type, day_of_week, start_time, end_time, event_date))
+    events = load_academic_events(conn, user['id'])
+    conn.close()
+    return jsonify({'events': events})
+
+
+@app.route('/api/academic-events/<int:event_id>', methods=['PUT', 'DELETE'])
+def update_academic_event(event_id):
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    conn = get_db()
+    existing = conn.execute('SELECT * FROM academic_events WHERE id = ? AND user_id = ?',
+                            (event_id, user['id'])).fetchone()
+    if not existing:
+        conn.close()
+        return jsonify({'error': 'Academic event not found.'}), 404
+    if request.method == 'DELETE':
+        conn.execute('DELETE FROM academic_events WHERE id = ? AND user_id = ?', (event_id, user['id']))
         conn.commit()
         conn.close()
-        return jsonify({'success': True, 'message': 'Academic event recorded'})
-
-    events = conn.execute('SELECT * FROM academic_events WHERE user_id = ? ORDER BY id DESC', (user['id'],)).fetchall()
-    conn.close()
-    return jsonify({'events': [dict(e) for e in events]})
+        return jsonify({'success': True, 'message': 'Event removed; workload has been recalculated.'})
+    try:
+        event = validate_academic_event(request.json or {}, existing['event_type'])
+        schedule = None
+        if existing['schedule_id']:
+            schedule = conn.execute('SELECT is_active FROM academic_schedules WHERE id = ? AND user_id = ?',
+                                    (existing['schedule_id'], user['id'])).fetchone()
+        confirmed = 1 if schedule and schedule['is_active'] else (int(existing['is_confirmed']) if schedule else 1)
+        if confirmed and schedule:
+            peers = [dict(row) for row in conn.execute(
+                'SELECT * FROM academic_events WHERE user_id = ? AND schedule_id = ? AND schedule_variant = ? AND id != ? AND is_confirmed = 1',
+                (user['id'], existing['schedule_id'], existing['schedule_variant'], event_id)
+            ).fetchall()]
+            candidate = {**dict(existing), **event, 'schedule_variant': existing['schedule_variant']}
+            issues = schedule_conflicts([*peers, candidate])
+            if issues:
+                conn.rollback()
+                return jsonify({'error': 'This change conflicts with another period. Resolve the overlap before saving.',
+                                'issues': issues}), 400
+        conn.execute('''
+            UPDATE academic_events SET title = ?, subject = ?, event_type = ?, day_of_week = ?,
+                start_time = ?, end_time = ?, event_date = ?, is_confirmed = ?
+            WHERE id = ? AND user_id = ?
+        ''', (event['title'], event['subject'], event['event_type'], event['day_of_week'],
+              event['start_time'], event['end_time'], event['event_date'], confirmed, event_id, user['id']))
+        conn.commit()
+        return jsonify({'success': True, 'message': 'Event updated; workload has been recalculated.'})
+    except (ValueError, TypeError) as exc:
+        conn.rollback()
+        return jsonify({'error': str(exc) or 'Invalid academic event.'}), 400
+    finally:
+        conn.close()
 
 @app.route('/api/upload-schedule', methods=['POST'])
 def upload_schedule():
-    """Upload timetable / academic calendar PDF (PRD FR-CAL-01)"""
+    """Upload a PDF/image, extract schedule rows, and save them as unconfirmed drafts."""
     user = get_current_user()
     if not user:
         return jsonify({'error': 'Unauthorized'}), 401
@@ -391,33 +498,224 @@ def upload_schedule():
         return jsonify({'error': 'No file part in request'}), 400
 
     file = request.files['file']
-    category = request.form.get('category', 'timetable') # timetable or calendar
-    if not file or not file.filename.lower().endswith('.pdf'):
-        return jsonify({'error': 'Valid PDF timetable or calendar is required'}), 400
-
-    clean_name = secure_filename(file.filename)
-    stored_name = f"{user['student_id']}_{category}_{clean_name}"
-    save_path = os.path.join(app.config['UPLOAD_FOLDER'], stored_name)
+    category = request.form.get('category', 'timetable').strip().lower()
+    clean_name = secure_filename(file.filename or '')
+    extension = os.path.splitext(clean_name)[1].lower()
+    allowed = {'.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg',
+               '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
+    if category not in ('timetable', 'calendar') or not clean_name or extension not in allowed:
+        return jsonify({'error': 'Upload a timetable or calendar as PDF, PNG, JPG, JPEG, or WEBP.'}), 400
+    if request.content_length and request.content_length > 26 * 1024 * 1024:
+        return jsonify({'error': 'The schedule file must be 25 MB or smaller.'}), 413
+    stored_name = f"schedules/{user['id']}/{uuid.uuid4().hex}_{clean_name}"
+    save_path = syllabus_path(stored_name)
+    os.makedirs(os.path.dirname(save_path), exist_ok=True)
     file.save(save_path)
-
-    # Ingest text using PyMuPDF
-    pdf_text = extract_text_from_pdf(save_path)
-    
-    # Store syllabus record
     conn = get_db()
-    conn.execute(
-        'INSERT INTO syllabuses (user_id, filename, display_name, category) VALUES (?, ?, ?, ?)',
-        (user['id'], stored_name, file.filename, category)
-    )
+    schedule_id = None
+    try:
+        extracted = extract_schedule(save_path, allowed[extension], category)
+        requested_from = request.form.get('effective_from') or extracted.get('effective_from')
+        requested_to = request.form.get('effective_to') or extracted.get('effective_to')
+        for value in (requested_from, requested_to):
+            if value:
+                datetime.strptime(value, '%Y-%m-%d')
+        cur = conn.execute('''
+            INSERT INTO academic_schedules
+                (user_id, title, category, filename, effective_from, effective_to, is_active)
+            VALUES (?, ?, ?, ?, ?, ?, 0)
+        ''', (user['id'], request.form.get('title') or extracted['title'], category,
+              stored_name, requested_from, requested_to))
+        schedule_id = cur.lastrowid
+        variants = extracted['variants']
+        for variant in variants:
+            for event in variant['events']:
+                conn.execute('''
+                    INSERT INTO academic_events
+                        (user_id, title, subject, event_type, day_of_week, start_time, end_time, event_date,
+                         is_confirmed, source_doc, schedule_id, schedule_variant, source_page,
+                         extraction_confidence, extraction_notes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+                ''', (user['id'], event['title'], event['subject'], event['event_type'], event['day_of_week'],
+                      event['start_time'], event['end_time'], event['event_date'], stored_name, schedule_id,
+                      event['schedule_variant'], event['source_page'], event['extraction_confidence'],
+                      event['extraction_notes']))
+        conn.commit()
+        return jsonify({'success': True, 'schedule_id': schedule_id, 'title': extracted['title'],
+                        'category': category, 'filename': stored_name, 'variants': variants,
+                        'warnings': extracted['warnings'],
+                        'message': f"Extracted {sum(len(v['events']) for v in variants)} draft records. Review and confirm before they affect workload."})
+    except (ValueError, RuntimeError) as exc:
+        conn.rollback()
+        if schedule_id:
+            conn.execute('DELETE FROM academic_schedules WHERE id = ? AND user_id = ?', (schedule_id, user['id']))
+            conn.commit()
+        try:
+            os.remove(save_path)
+        except OSError:
+            pass
+        return jsonify({'error': str(exc)}), 400
+    except Exception:
+        conn.rollback()
+        if schedule_id:
+            conn.execute('DELETE FROM academic_schedules WHERE id = ? AND user_id = ?', (schedule_id, user['id']))
+            conn.commit()
+        try:
+            os.remove(save_path)
+        except OSError:
+            pass
+        raise
+    finally:
+        conn.close()
 
+
+@app.route('/api/academic-schedules', methods=['GET'])
+def list_academic_schedules():
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    conn = get_db()
+    schedules = [dict(row) for row in conn.execute(
+        'SELECT * FROM academic_schedules WHERE user_id = ? ORDER BY id DESC', (user['id'],)
+    ).fetchall()]
+    for schedule in schedules:
+        schedule['events'] = [dict(row) for row in conn.execute(
+            'SELECT * FROM academic_events WHERE user_id = ? AND schedule_id = ? ORDER BY schedule_variant, day_of_week, start_time, event_date, id',
+            (user['id'], schedule['id'])
+        ).fetchall()]
+        schedule['variants'] = sorted({row['schedule_variant'] or 'default' for row in schedule['events']})
+        active_rows = [row for row in schedule['events'] if row['is_confirmed']]
+        schedule['active_variant'] = active_rows[0]['schedule_variant'] if active_rows else None
+    events = load_academic_events(conn, user['id'])
+    conn.close()
+    return jsonify({'schedules': schedules, 'events': events})
+
+
+@app.route('/api/academic-schedules/<int:schedule_id>/events', methods=['POST'])
+def add_schedule_event(schedule_id):
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    conn = get_db()
+    schedule = conn.execute('SELECT * FROM academic_schedules WHERE id = ? AND user_id = ?',
+                            (schedule_id, user['id'])).fetchone()
+    if not schedule:
+        conn.close()
+        return jsonify({'error': 'Schedule source not found.'}), 404
+    try:
+        event = validate_academic_event(request.json or {}, 'class' if schedule['category'] == 'timetable' else 'other')
+        active_row = conn.execute('SELECT schedule_variant FROM academic_events WHERE schedule_id = ? AND is_confirmed = 1 LIMIT 1',
+                                  (schedule_id,)).fetchone()
+        active_variant = active_row['schedule_variant'] if active_row else None
+        variant = str((request.json or {}).get('variant') or active_variant or 'default')[:100]
+        confirmed = bool(schedule['is_active'] and variant == active_variant)
+        cur = conn.execute('''
+            INSERT INTO academic_events
+                (user_id, title, subject, event_type, day_of_week, start_time, end_time, event_date,
+                 is_confirmed, source_doc, schedule_id, schedule_variant, extraction_confidence, extraction_notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.0, 'Student added')
+        ''', (user['id'], event['title'], event['subject'], event['event_type'], event['day_of_week'],
+              event['start_time'], event['end_time'], event['event_date'], int(confirmed), schedule['filename'],
+              schedule_id, variant))
+        conn.commit()
+        return jsonify({'success': True, 'event_id': cur.lastrowid,
+                        'message': 'Period added. Confirm the schedule before it affects workload.' if not confirmed else 'Period added to the active schedule.'})
+    except (ValueError, TypeError) as exc:
+        conn.rollback()
+        return jsonify({'error': str(exc) or 'Invalid schedule event.'}), 400
+    finally:
+        conn.close()
+
+
+@app.route('/api/academic-schedules/<int:schedule_id>', methods=['PUT', 'DELETE'])
+def update_academic_schedule(schedule_id):
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    conn = get_db()
+    schedule = conn.execute('SELECT * FROM academic_schedules WHERE id = ? AND user_id = ?',
+                            (schedule_id, user['id'])).fetchone()
+    if not schedule:
+        conn.close()
+        return jsonify({'error': 'Schedule source not found.'}), 404
+    if request.method == 'PUT':
+        data = request.json or {}
+        title = str(data.get('title') or schedule['title']).strip()[:180]
+        valid_from = data.get('effective_from') or None
+        valid_to = data.get('effective_to') or None
+        try:
+            if valid_from:
+                datetime.strptime(valid_from, '%Y-%m-%d')
+            if valid_to:
+                datetime.strptime(valid_to, '%Y-%m-%d')
+            if valid_from and valid_to and valid_from > valid_to:
+                raise ValueError('Start date must be before end date.')
+            conn.execute('UPDATE academic_schedules SET title = ?, effective_from = ?, effective_to = ? WHERE id = ? AND user_id = ?',
+                         (title, valid_from, valid_to, schedule_id, user['id']))
+            conn.commit()
+            return jsonify({'success': True, 'message': 'Schedule details saved.'})
+        except ValueError as exc:
+            conn.rollback()
+            return jsonify({'error': str(exc)}), 400
+        finally:
+            conn.close()
+    conn.execute('DELETE FROM academic_events WHERE user_id = ? AND schedule_id = ?', (user['id'], schedule_id))
+    conn.execute('DELETE FROM academic_schedules WHERE id = ? AND user_id = ?', (schedule_id, user['id']))
     conn.commit()
     conn.close()
+    try:
+        os.remove(syllabus_path(schedule['filename']))
+    except OSError:
+        pass
+    return jsonify({'success': True, 'message': 'Schedule removed and workload recalculated.'})
 
-    return jsonify({
-        'success': True, 
-        'filename': stored_name, 
-        'message': f'{category.capitalize()} PDF saved. Review and add confirmed timetable events to use them in recommendations.'
-    })
+
+@app.route('/api/academic-schedules/<int:schedule_id>/confirm', methods=['POST'])
+def confirm_academic_schedule(schedule_id):
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    data = request.json or {}
+    variant = str(data.get('variant') or '').strip()
+    conn = get_db()
+    schedule = conn.execute('SELECT * FROM academic_schedules WHERE id = ? AND user_id = ?',
+                            (schedule_id, user['id'])).fetchone()
+    if not schedule:
+        conn.close()
+        return jsonify({'error': 'Schedule source not found.'}), 404
+    drafts = [dict(row) for row in conn.execute(
+        'SELECT * FROM academic_events WHERE user_id = ? AND schedule_id = ? AND schedule_variant = ?',
+        (user['id'], schedule_id, variant)
+    ).fetchall()]
+    if not drafts:
+        conn.close()
+        return jsonify({'error': 'Choose a timetable variant containing extracted rows.'}), 400
+    issues = schedule_conflicts(drafts)
+    if issues:
+        conn.close()
+        return jsonify({'error': 'Correct missing or overlapping periods before confirming.', 'issues': issues}), 400
+    conn.execute('''
+        UPDATE academic_events SET is_confirmed = 0
+        WHERE user_id = ? AND schedule_id = ?
+    ''', (user['id'], schedule_id))
+    conn.execute('''
+        UPDATE academic_schedules SET is_active = 0
+        WHERE user_id = ? AND category = ?
+    ''', (user['id'], schedule['category']))
+    conn.execute('''
+        UPDATE academic_events SET is_confirmed = 0
+        WHERE user_id = ? AND schedule_id IN (
+            SELECT id FROM academic_schedules WHERE user_id = ? AND category = ?
+        )
+    ''', (user['id'], user['id'], schedule['category']))
+    conn.execute('UPDATE academic_schedules SET is_active = 1 WHERE id = ? AND user_id = ?',
+                 (schedule_id, user['id']))
+    conn.execute('''UPDATE academic_events SET is_confirmed = 1
+                    WHERE user_id = ? AND schedule_id = ? AND schedule_variant = ?''',
+                 (user['id'], schedule_id, variant))
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'message': 'Selected schedule confirmed. Workload and study availability now use these periods.'})
 
 # ── Commute Tracking (PRD Section 6.5) ─────────────────────────────
 @app.route('/api/commute', methods=['GET', 'POST'])
@@ -496,7 +794,7 @@ def predict_instant():
         SELECT * FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1
     ''', (user['id'], subject)).fetchone()
     fatigue_estimate = get_fatigue_estimate(conn, user['id'])
-    events = [dict(e) for e in conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()]
+    events = load_academic_events(conn, user['id'])
     commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
     prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL', (user['id'], subject)).fetchone()['value']
     calibration = conn.execute('''
@@ -578,10 +876,7 @@ def retention_scenario():
         return jsonify({'error': 'Use a valid study time, duration, difficulty, and commute duration.'}), 400
 
     conn = get_db()
-    events = [dict(row) for row in conn.execute(
-        'SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)
-    ).fetchall()]
-    workload = calculate_workload_metrics(events)
+    events = load_academic_events(conn, user['id'])
     fatigue = get_fatigue_estimate(conn, user['id'])
     commute = conn.execute(
         'SELECT expected_duration_min, actual_duration_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1',
@@ -589,6 +884,7 @@ def retention_scenario():
     ).fetchone()
     if commute_duration is None and commute:
         commute_duration = float(commute['actual_duration_min'])
+    workload = calculate_workload_metrics(events, commute_duration_min=commute_duration)
     expected_commute = float(commute['expected_duration_min']) if commute else None
     commute_deviation = commute_duration - expected_commute if commute_duration is not None and expected_commute is not None else None
 
@@ -1046,7 +1342,7 @@ def submit_quiz_score():
             fatigue_estimate = get_fatigue_estimate(conn, user['id'])
             readiness_score = (100.0 * (4 - fatigue_estimate['fatigue_code']) / 4
                                if fatigue_estimate.get('fatigue_code') is not None else None)
-            events = [dict(r) for r in conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()]
+            events = load_academic_events(conn, user['id'])
             workload = calculate_workload_metrics(events)
             commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
             prior = conn.execute('SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?', (user['id'], subject)).fetchone()['score']
@@ -1075,7 +1371,7 @@ def submit_quiz_score():
         if linked_session_id and feature_snapshot is None:
             session_row = conn.execute('SELECT * FROM study_sessions WHERE id = ?', (linked_session_id,)).fetchone()
             values = dict(session_row)
-            events = [dict(r) for r in conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()]
+            events = load_academic_events(conn, user['id'])
             workload = calculate_workload_metrics(events)
             commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
             prior = conn.execute('SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?', (user['id'], subject)).fetchone()['score']

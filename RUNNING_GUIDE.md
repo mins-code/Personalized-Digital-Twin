@@ -78,7 +78,24 @@ Use a text-based course PDF with a clear subject. Scanned image-only PDFs are no
 5. Generate a quiz from the same topic. Expected: Gemini returns multiple-choice questions grounded in retrieved passages, with an expandable source passage shown for each question.
 6. Try an unrelated topic. Expected: the system reports no relevant source text or generates only questions supported by the selected sources; it should not fall back to general model knowledge.
 
-## 8. Check What-if planner and the model inputs
+## 8. Import and maintain a timetable or academic calendar
+
+Gemini Vision extraction needs `GEMINI_API_KEY` in `.env`. The uploader accepts PDF, PNG, JPG/JPEG, and WEBP. For PDFs, CogniSync extracts selectable text and renders up to 12 pages as images so scanned pages, grid geometry, merged time periods, and legends can be read together. Extracted content is reviewed before use.
+
+1. Open **Timetable** in the app.
+2. Choose **Weekly timetable** or **Academic calendar**, choose a PDF or image, and optionally enter the term's effective dates. Select **Upload & extract drafts** and wait for extraction.
+3. For a weekly timetable with sections/classrooms, choose the right **Section / classroom variant**. Review the weekly grid and editable rows. Breaks, lunch, empty cells, and signatures should be omitted.
+4. Correct course/subject, weekday/date, and times; save each changed row. Add missing rows with **Add or correct a period** and delete false detections. Check confidence and extraction notes.
+5. Select **Confirm selected variant** or **Replace active variant** only after review. Missing class times, duplicate rows, and same-day overlaps are rejected with row details. Drafts do not affect recommendations.
+6. Use **Saved schedule sources** to update effective dates. To reflect a changed period, edit and save it; add or delete rows as needed. Confirm a replacement source/variant to switch sections. **Remove source** deletes its stored events and uploaded file.
+7. For a dated academic event, use Academic calendar and verify its date/type. All-day events may have no times. Confirmed exams and deadlines feed workload counts.
+8. Back on Dashboard, check **Academic Workload**, **Classes**, and scheduled free time. Free time subtracts the latest saved commute when available; otherwise it is labelled before commute. In **What-if planner**, vary scenario commute duration and verify the remaining waking-time estimate and overall retention scenario index recalculate.
+
+Timetable workload describes scheduled demand, not a trained fatigue/energy estimate. Timetable and commute affect the overall scenario index through workload and available time. The fatigue component continues to come from the wearable-trained model and its recorded feature coverage. The overall index is an experimental context composite, not measured delayed retention.
+
+If extraction is poor, upload a clearer image/PDF and correct rows in the editor. Files must be 25 MB or smaller; extraction processes up to 12 PDF pages per upload.
+
+## 9. Check What-if planner and the model inputs
 
 1. Open **What-if planner**, choose a classified subject, and vary study hour, duration, and subject difficulty.
 2. Before 10 linked quiz attempts exist for that student and subject, expected result is **Not trained** with the remaining sample count. It must not show a fabricated score.
@@ -98,7 +115,7 @@ Use a text-based course PDF with a clear subject. Scanned image-only PDFs are no
 4. Return to **What-if planner** for that subject. The forecast history shows pending and resolved predictions, mean absolute error (MAE), and mean signed error (predicted minus actual).
 5. Each later score-model fit includes the newly recorded linked quiz outcome. Once at least five forecasts have been matched, later predictions also apply the mean historical residual as a subject-specific bias correction. The simulator reports whether calibration is active and how many matched outcomes it used.
 
-## 9. Confirm the endpoint behavior
+## 10. Confirm the endpoint behavior
 
 Use the browser Network panel while completing the flows above. The relevant calls are:
 
@@ -109,6 +126,8 @@ Use the browser Network panel while completing the flows above. The relevant cal
 - Quiz record: `POST /api/submit-quiz-score`
 - Subject model and explicit forecast save: `POST /api/predict-instant`
 - Forecast history and evaluation: `GET /api/score-predictions?subject=<subject>`
+- Timetable/calendar: `POST /api/upload-schedule`, `GET /api/academic-schedules`, `POST /api/academic-schedules/<id>/confirm`, `PUT/DELETE /api/academic-events/<id>`, `POST /api/academic-schedules/<id>/events`
+- Overall what-if index: `POST /api/retention-scenario`
 
 ## Current limitations
 
@@ -116,5 +135,5 @@ Use the browser Network panel while completing the flows above. The relevant cal
 - The subject score model is a per-student, per-subject Ridge regression with a 10 linked-attempt minimum; it refits for every forecast. The fatigue estimator is a separate pretrained wearable-feature random forest and does not learn from study logs. Both outputs are experimental.
 - The overall retention scenario index combines the available model/context components transparently. It is not a trained retention model. The PRD defines retention as a delayed quiz score for the same topic; the app does not yet have enough delayed-quiz outcomes for that prediction task.
 - Wearable/Google Health authorization and ingestion are not connected. The fatigue estimate may therefore have low feature coverage, and the random forest artifact is excluded from Git by the repository ignore rules; provide the artifact locally to run that classifier.
-- Uploaded timetable PDFs are stored but are not parsed into academic events. Add confirmed events in the calendar flow for workload and conflict-aware windows.
+- Timetable/calendar extraction uses Gemini Vision over uploaded PDF/image pages. Review each extraction because small text, low-resolution images, and complicated grids can be misread.
 - Commute records are used only when entered and saved; automatic mobile geofence and Google Maps integration are not connected.

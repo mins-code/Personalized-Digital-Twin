@@ -15,6 +15,7 @@ import QuizSetupPage  from './pages/QuizSetupPage';
 import QuizPage       from './pages/QuizPage';
 import SimulatorPage  from './pages/SimulatorPage';
 import AnalyticsPage  from './pages/AnalyticsPage';
+import TimetablePage  from './pages/TimetablePage';
 
 export default function App() {
   return (
@@ -35,6 +36,7 @@ export default function App() {
         <Route path="/quiz"       element={<AuthGuard><QuizPage /></AuthGuard>} />
         <Route path="/simulator"  element={<AuthGuard><SimulatorPage /></AuthGuard>} />
         <Route path="/analytics"  element={<AuthGuard><AnalyticsPage /></AuthGuard>} />
+        <Route path="/timetable" element={<AuthGuard><TimetablePage /></AuthGuard>} />
 
         {/* Fallback */}
         <Route path="*" element={<Navigate to="/" replace />} />

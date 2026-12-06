@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 const links = [
   { to: '/dashboard', label: 'Dashboard' },
   { to: '/log',       label: 'Study log' },
+  { to: '/timetable', label: 'Timetable' },
   { to: '/quiz-setup',label: 'Study tools' },
   { to: '/simulator', label: 'What-if planner' },
   { to: '/analytics', label: 'Quiz progress' },

@@ -2,6 +2,7 @@ import json
 import threading
 from pathlib import Path
 from typing import Dict, Any, List
+from datetime import date, datetime, timedelta
 import joblib
 import pandas as pd
 from sklearn.impute import SimpleImputer
@@ -142,41 +143,132 @@ def predict_subject_score(attempts: List[Dict[str, Any]], scenario: Dict[str, An
             "sweep_labels": [f"{h:02d}:00" for h in hours], "sweep_scores": sweep_scores,
             "model_description": "Ridge regression refit on every prediction request."}
 
-def calculate_workload_metrics(events: List[Dict[str, Any]]) -> Dict[str, Any]:
+def calculate_workload_metrics(events: List[Dict[str, Any]], reference_date=None,
+                               commute_duration_min=None) -> Dict[str, Any]:
+    """Transparent day/week workload features from confirmed schedule rows.
+
+    Weekly class time is counted only on its weekday and overlapping periods
+    are unioned so parallel/duplicate rows do not inflate occupied time.
+    Weights are documented design parameters, not validated fatigue effects.
     """
-    Academic Workload Estimation Engine (PRD Section 6.4)
-    Derived features:
-    - class_hours_day, class_count_day, scheduled_free_hours_day
-    - exam_count_next_7d, deadline_count_next_7d, academic_event_load
-    """
-    class_count = 0
-    class_hours = 0.0
-    exam_count_7d = 0
-    deadline_count_7d = 0
+    if isinstance(reference_date, str):
+        try:
+            today = date.fromisoformat(reference_date[:10])
+        except ValueError:
+            today = date.today()
+    elif isinstance(reference_date, date):
+        today = reference_date
+    else:
+        today = date.today()
 
-    for ev in events:
-        etype = ev.get('event_type', '').lower()
-        if etype == 'class':
-            class_count += 1
-            class_hours += float(ev.get('duration_hours', 1.0))
-        elif 'exam' in etype:
-            exam_count_7d += 1
-        elif 'deadline' in etype or 'project' in etype:
-            deadline_count_7d += 1
+    def as_date(value):
+        try:
+            return date.fromisoformat(str(value)[:10]) if value else None
+        except ValueError:
+            return None
 
-    scheduled_free_hours = max(0.0, 16.0 - class_hours - 2.0) # waking hours minus classes and commute
-    
-    # Deterministic workload load index (0 - 100) per PRD
-    workload_score = min(100.0, (class_hours * 8.0) + (exam_count_7d * 20.0) + (deadline_count_7d * 12.0))
+    def is_active(ev, day):
+        if ev.get('is_confirmed') is not None and not bool(ev.get('is_confirmed')):
+            return False
+        start = as_date(ev.get('valid_from'))
+        end = as_date(ev.get('valid_to'))
+        if start and day < start or end and day > end:
+            return False
+        event_date = as_date(ev.get('event_date'))
+        if event_date:
+            return event_date == day
+        event_type = str(ev.get('event_type') or '').lower()
+        if event_type == 'class':
+            try:
+                return int(ev.get('day_of_week')) == day.weekday()
+            except (TypeError, ValueError):
+                return False
+        return False
 
+    confirmed = [ev for ev in events if ev.get('is_confirmed') is None or bool(ev.get('is_confirmed'))]
+    today_rows = [ev for ev in confirmed if is_active(ev, today)]
+    class_rows = [ev for ev in today_rows if str(ev.get('event_type') or '').lower() == 'class']
+    intervals = []
+    for ev in class_rows:
+        try:
+            sh, sm = (int(part) for part in str(ev['start_time']).split(':')[:2])
+            eh, em = (int(part) for part in str(ev['end_time']).split(':')[:2])
+            start_min, end_min = sh * 60 + sm, eh * 60 + em
+            if 0 <= start_min < end_min <= 24 * 60:
+                intervals.append((start_min, end_min))
+        except (KeyError, TypeError, ValueError):
+            continue
+    intervals.sort()
+    occupied = []
+    for start_min, end_min in intervals:
+        if occupied and start_min <= occupied[-1][1]:
+            occupied[-1] = (occupied[-1][0], max(occupied[-1][1], end_min))
+        else:
+            occupied.append((start_min, end_min))
+    class_minutes = sum(end - start for start, end in occupied)
+    class_hours = class_minutes / 60.0
+    unique_classes = {(ev.get('day_of_week'), ev.get('start_time'), ev.get('end_time'),
+                       str(ev.get('title') or '').strip().casefold()) for ev in class_rows}
+
+    upcoming = []
+    for offset in range(14):
+        day = today + timedelta(days=offset)
+        for ev in confirmed:
+            if is_active(ev, day) and str(ev.get('event_type') or '').lower() != 'class':
+                upcoming.append((day, ev))
+    exams = [(day, ev) for day, ev in upcoming if 'exam' in str(ev.get('event_type') or '').lower()
+             or 'assessment' in str(ev.get('event_type') or '').lower()]
+    deadlines = [(day, ev) for day, ev in upcoming if 'deadline' in str(ev.get('event_type') or '').lower()
+                 or 'project' in str(ev.get('event_type') or '').lower()]
+    exams7 = [(day, ev) for day, ev in exams if (day - today).days < 7]
+    exams14 = exams
+    deadlines7 = [(day, ev) for day, ev in deadlines if (day - today).days < 7]
+    deadlines14 = deadlines
+    assignments7 = [(day, ev) for day, ev in deadlines7 if 'assignment' in str(ev.get('event_type') or '').lower()]
+    projects7 = [(day, ev) for day, ev in deadlines7 if 'project' in str(ev.get('event_type') or '').lower()]
+    next_exam_days = min(((day - today).days for day, _ in exams), default=None)
+    next_deadline_days = min(((day - today).days for day, _ in deadlines), default=None)
+    event_load_7 = round(class_hours * 8 + len(exams7) * 20 + len(deadlines7) * 12, 1)
+    event_load_14 = round(class_hours * 8 + len(exams14) * 16 + len(deadlines14) * 8, 1)
+    # Configurable starting weights: class-hours 8 points/hour, assessment
+    # proximity 20 points within seven days, deadline 12 points within seven days.
+    workload_score = min(100.0, class_hours * 8 + len(exams7) * 20 + len(deadlines7) * 12)
+    commute_hours = None
+    if commute_duration_min is not None:
+        try:
+            commute_hours = max(0.0, float(commute_duration_min)) / 60.0
+        except (TypeError, ValueError):
+            commute_hours = None
+    scheduled_free_hours = max(0.0, 16.0 - class_hours - (commute_hours or 0.0))
+    day_other_events = [ev for ev in today_rows if str(ev.get('event_type') or '').lower() != 'class']
     return {
+        'as_of_date': today.isoformat(),
         'class_hours_day': round(class_hours, 1),
-        'class_count_day': class_count,
+        'class_count_day': len(unique_classes),
         'scheduled_free_hours_day': round(scheduled_free_hours, 1),
-        'exam_count_next_7d': exam_count_7d,
-        'deadline_count_next_7d': deadline_count_7d,
+        'commute_included_in_free_hours': commute_hours is not None,
+        'exam_count_next_7d': len(exams7),
+        'exam_count_next_14d': len(exams14),
+        'days_to_next_exam': next_exam_days,
+        'deadline_count_next_7d': len(deadlines7),
+        'deadline_count_next_14d': len(deadlines14),
+        'days_to_nearest_deadline': next_deadline_days,
+        'assignment_deadline_load': len(assignments7),
+        'project_deadline_load': len(projects7),
+        'academic_event_count_day': len(unique_classes) + len(day_other_events),
+        'academic_event_load_next_7d': event_load_7,
+        'academic_event_load_next_14d': event_load_14,
+        'confirmed_pending_task_count': None,
+        'estimated_pending_effort_hours': None,
         'workload_score': round(workload_score, 1),
-        'load_level': 'High' if workload_score > 60 else 'Moderate' if workload_score > 30 else 'Light'
+        'load_level': 'High' if workload_score > 60 else 'Moderate' if workload_score > 30 else 'Light',
+        'workload_contributors': {
+            'class_hours_points': round(class_hours * 8, 1),
+            'exams_within_7d_points': len(exams7) * 20,
+            'deadlines_within_7d_points': len(deadlines7) * 12,
+        },
+        'weight_policy': 'Design defaults: 8 points per scheduled class hour, 20 per exam/assessment within 7 days, 12 per deadline within 7 days; capped at 100. Not validated as fatigue or effectiveness effects.',
+        'source_status': 'confirmed_records' if confirmed else 'no_confirmed_schedule',
     }
 
 def recommend_study_windows(
@@ -186,35 +278,51 @@ def recommend_study_windows(
     Return candidate study windows that do not conflict with saved academic events.
     This is a schedule availability helper, not a sleep or fatigue prediction model.
     """
-    occupied_hours = set()
-
-    # Mark classes and academic commitments as blocked
+    today = date.today()
+    occupied = []
     for ev in events:
-        st = ev.get('start_time')
-        et = ev.get('end_time')
-        if st and et:
-            try:
-                sh = int(st.split(':')[0])
-                eh = int(et.split(':')[0])
-                for h in range(sh, max(sh + 1, eh)):
-                    occupied_hours.add(h)
-            except Exception:
-                pass
-
-    # Commute records have no departure-time field, so do not invent blocked hours.
-    candidates = []
-    
-    for h in range(8, 22):
-        if h in occupied_hours:
+        if ev.get('is_confirmed') is not None and not bool(ev.get('is_confirmed')):
             continue
-        
-        candidates.append({
-            'start_time': f"{h:02d}:00",
-            'end_time': f"{(h+2):02d}:00",
-            'duration_hours': 2.0,
-            'reason': "No recorded academic event conflicts with this window"
-        })
+        start_date = ev.get('valid_from')
+        end_date = ev.get('valid_to')
+        if start_date and str(start_date)[:10] > today.isoformat():
+            continue
+        if end_date and str(end_date)[:10] < today.isoformat():
+            continue
+        event_date = ev.get('event_date')
+        if event_date:
+            if str(event_date)[:10] != today.isoformat():
+                continue
+        elif str(ev.get('event_type') or '').lower() == 'class':
+            try:
+                if int(ev.get('day_of_week')) != today.weekday():
+                    continue
+            except (TypeError, ValueError):
+                continue
+        start, end = ev.get('start_time'), ev.get('end_time')
+        if not start or not end:
+            continue
+        try:
+            sh, sm = (int(part) for part in str(start).split(':')[:2])
+            eh, em = (int(part) for part in str(end).split(':')[:2])
+            if sh * 60 + sm < eh * 60 + em:
+                occupied.append((sh * 60 + sm, eh * 60 + em))
+        except (TypeError, ValueError):
+            continue
 
+    candidates = []
+    for hour in range(8, 22):
+        start_min = hour * 60
+        end_min = start_min + 120
+        if end_min > 24 * 60 or any(start_min < block_end and end_min > block_start
+                                    for block_start, block_end in occupied):
+            continue
+        candidates.append({
+            'start_time': f"{hour:02d}:00",
+            'end_time': f"{(hour + 2):02d}:00",
+            'duration_hours': 2.0,
+            'reason': 'No confirmed academic event conflicts with this window',
+        })
     return candidates
 
 def predict_retention_context_aware(

@@ -14,6 +14,8 @@ CogniSync is a personalized study workspace that connects a student's study acti
 - Lets a student save a score forecast, compare it with a later quiz result, and review forecast errors. Matched errors feed a subject-specific bias correction after five outcomes; actual quiz scores are also included in later model fits.
 - Runs the existing 16-feature wearable-trained random forest to estimate the dataset's five-level tiredness label. When wearable sync is unavailable, optional manual sleep duration maps only to sleep_duration_min; heart-rate and activity features cannot be entered manually. Missing inputs are median-imputed by the fitted model, and the UI reports measured feature coverage. Wearable/Google Health sync is not connected.
 - Shows study activity and available academic schedule, workload, commute, and fatigue-model context on the Dashboard.
+- Imports weekly timetables and dated academic calendars from PDFs or PNG/JPG/WEBP images. Gemini Vision reads selectable PDF text and rendered/scanned pages; extracted sections are reviewed before activation and can be edited in a table.
+- Uses confirmed timetable periods and academic deadlines for daily workload, conflict-aware study windows, and the timetable component of the What-if retention scenario. This is scheduled demand and time availability, not a direct physiological-fatigue or energy prediction.
 
 The app uses actual user records for personalization. When there is not enough data to fit a personal model, it reports that more records are needed instead of presenting a fabricated personalized estimate.
 
@@ -70,9 +72,11 @@ The React app opens at `http://localhost:3000`. Its development server proxies A
 2. On the Dashboard, upload or drag in a text-based course PDF. Confirm or edit Gemini's suggested subject name when prompted.
 3. Open **Study tools** to select a subject and PDFs, then generate a summary or topic quiz. Save summaries to find them later in the Dashboard.
 4. Record a study session in **Study log**. You can enter approximate sleep information manually if you do not use a wearable.
-5. Submit quiz results and review scores in the Dashboard and analytics pages. The What-if simulator becomes available for a subject after enough eligible quiz attempts have been recorded.
+5. Open **Timetable** to upload a weekly timetable or academic calendar as a PDF or image. Review extracted rows, select the correct timetable variant (for example, section/classroom), correct fields, set the term dates, then confirm it. You can return to edit periods, add or delete events, change dates, or replace a schedule.
+6. Review workload and free windows on the Dashboard. In **What-if planner**, adjust commute duration and planned study settings to see the overall retention scenario index and remaining waking-time estimate update.
+7. Submit quiz results and review scores in the Dashboard and analytics pages. The subject-specific quiz score simulator becomes available after enough eligible quiz attempts have been recorded.
 
-Scanned image-only PDFs are not supported by the current text extraction flow.
+Timetable PDF pages are rendered for Gemini Vision, so scanned schedules and image uploads are supported. Review extracted rows and correct uncertain fields before confirmation. Timetable class load is not treated as wearable fatigue or a direct measure of energy.
 
 ## Project data
 

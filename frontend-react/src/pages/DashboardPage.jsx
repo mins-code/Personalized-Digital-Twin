@@ -1,10 +1,10 @@
 import { useEffect, useState, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { 
   getDashboardStats, 
   getDashboardMeta, 
   uploadSyllabus, 
-  uploadSchedulePDF,
   listSyllabuses, 
   deleteSyllabus, 
   deleteSingleSyllabus,
@@ -40,7 +40,6 @@ export default function DashboardPage() {
   const subjectResolver = useRef(null);
   const [loading, setLoading]       = useState(true);
   
-  const scheduleInputRef = useRef(null);
   const syllabusInputRef = useRef(null);
 
   const fetchDashboardData = () => {
@@ -101,22 +100,6 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchDashboardData();
   }, []);
-
-  const handleScheduleUpload = async (e, category) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    setUploading(true);
-    setUploadMsg('');
-    try {
-      const response = await uploadSchedulePDF(file, category);
-      setUploadMsg(response.data.message || `Uploaded ${category} PDF.`);
-      fetchDashboardData();
-    } catch (err) {
-      setUploadMsg(err?.response?.data?.error || 'Failed to upload schedule.');
-    } finally {
-      setUploading(false);
-    }
-  };
 
   const handleSyllabusUpload = async (fileList) => {
     const files = Array.from(fileList || []).filter(file => file.name.toLowerCase().endsWith('.pdf'));
@@ -218,21 +201,9 @@ export default function DashboardPage() {
               Welcome back, {user?.student_id || meta?.student_id || 'Student'}
             </p>
             <div style={{ display: 'flex', gap: '0.75rem' }}>
-              <button 
-                className="glow-button" 
-                style={{ padding: '0.45rem 1rem', fontSize: '0.8rem' }}
-                onClick={() => scheduleInputRef.current?.click()}
-                disabled={uploading}
-              >
-                + Upload Timetable / Calendar PDF
-              </button>
-              <input 
-                type="file" 
-                ref={scheduleInputRef} 
-                style={{ display: 'none' }} 
-                accept=".pdf" 
-                onChange={(e) => handleScheduleUpload(e, 'timetable')} 
-              />
+              <Link to="/timetable" className="glow-button" style={{ padding: '0.45rem 1rem', fontSize: '0.8rem', textDecoration: 'none' }}>
+                + Upload / Edit Timetable
+              </Link>
             </div>
           </div>
           {uploadMsg && (
@@ -292,7 +263,7 @@ export default function DashboardPage() {
                   {workload_metrics?.load_level || 'No schedule data'} ({workload_metrics?.workload_score ?? 0} / 100)
                 </p>
                 <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                  {workload_metrics?.class_hours_day ?? 0}h Classes · {workload_metrics?.scheduled_free_hours_day ?? 0}h Free
+                  {workload_metrics?.class_hours_day ?? 0}h Classes · {workload_metrics?.scheduled_free_hours_day ?? 0}h {workload_metrics?.commute_included_in_free_hours ? 'Free after commute' : 'Free before commute'}
                 </span>
               </div>
             </div>
