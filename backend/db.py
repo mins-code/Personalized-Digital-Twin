@@ -47,6 +47,10 @@ def init_db():
         duration_min REAL NOT NULL,
         is_confirmed INTEGER DEFAULT 1,
         source TEXT DEFAULT 'in_app', -- 'in_app_observed', 'student_confirmed'
+        sleep_hours REAL,
+        sleep_quality INTEGER,
+        rested_rating INTEGER,
+        subject_difficulty REAL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
@@ -120,6 +124,8 @@ def init_db():
         total_questions INTEGER NOT NULL,
         is_delayed_retention INTEGER DEFAULT 0,
         linked_study_id INTEGER,
+        subject TEXT,
+        feature_snapshot TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
@@ -133,10 +139,64 @@ def init_db():
         filename TEXT NOT NULL,
         display_name TEXT NOT NULL,
         category TEXT DEFAULT 'syllabus', -- 'timetable', 'calendar', 'study_pdf'
+        subject TEXT,
+        subject_slug TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
     ''')
+
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS saved_summaries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        title TEXT NOT NULL,
+        topic TEXT,
+        summary TEXT NOT NULL,
+        source_files TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+
+    # Upgrade databases created by earlier CogniSync versions in place.
+    # CREATE TABLE IF NOT EXISTS does not add columns to an existing table.
+    required_columns = {
+        'users': {
+            'home_location': 'TEXT',
+            'college_location': 'TEXT',
+            'commute_tracking_opt_in': 'INTEGER DEFAULT 0',
+            'google_health_connected': 'INTEGER DEFAULT 0',
+        },
+        'academic_events': {
+            'subject': 'TEXT',
+            'is_confirmed': 'INTEGER DEFAULT 1',
+            'source_doc': 'TEXT',
+        },
+        'quiz_attempts': {
+            'is_delayed_retention': 'INTEGER DEFAULT 0',
+            'linked_study_id': 'INTEGER',
+            'subject': 'TEXT',
+            'feature_snapshot': 'TEXT',
+        },
+        'syllabuses': {
+            'category': "TEXT DEFAULT 'syllabus'",
+            'subject': 'TEXT',
+            'subject_slug': 'TEXT',
+        },
+        'study_sessions': {
+            'sleep_hours': 'REAL',
+            'sleep_quality': 'INTEGER',
+            'rested_rating': 'INTEGER',
+            'subject_difficulty': 'REAL',
+        },
+    }
+    for table, columns in required_columns.items():
+        existing = {row['name'] for row in conn.execute(f'PRAGMA table_info({table})')}
+        for column, definition in columns.items():
+            if column not in existing:
+                cursor.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
 
     conn.commit()
     conn.close()

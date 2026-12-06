@@ -2,11 +2,11 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 
 const links = [
-  { to: '/dashboard', label: 'Pulse' },
-  { to: '/log',       label: 'Log Entry' },
-  { to: '/quiz-check',label: 'Learn' },
-  { to: '/simulator', label: 'Simulator' },
-  { to: '/analytics', label: 'Analytics' },
+  { to: '/dashboard', label: 'Dashboard' },
+  { to: '/log',       label: 'Study log' },
+  { to: '/quiz-setup',label: 'Study tools' },
+  { to: '/simulator', label: 'What-if planner' },
+  { to: '/analytics', label: 'Quiz progress' },
 ];
 
 export default function Navbar() {

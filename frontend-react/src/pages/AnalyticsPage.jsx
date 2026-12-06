@@ -38,7 +38,7 @@ export default function AnalyticsPage() {
 
   useEffect(() => {
     getDashboardStats()
-      .then(d => setStats(d))
+      .then(d => setStats(d.data))
       .catch(e => setError(e?.response?.data?.error || 'Failed to load analytics data.'))
       .finally(() => setLoading(false));
   }, []);
@@ -47,7 +47,7 @@ export default function AnalyticsPage() {
   const labels = stats?.labels || [];
 
   const totalLogs = scores.length;
-  const avgRetention = totalLogs > 0 ? (scores.reduce((a, b) => a + b, 0) / totalLogs).toFixed(1) : null;
+  const avgScore = totalLogs > 0 ? (scores.reduce((a, b) => a + b, 0) / totalLogs).toFixed(1) : null;
   const trend = totalLogs >= 2
     ? scores[scores.length - 1] - scores[0] > 0 ? 'up' : scores[scores.length - 1] - scores[0] < 0 ? 'down' : 'flat'
     : 'flat';
@@ -57,7 +57,7 @@ export default function AnalyticsPage() {
   const lineData = {
     labels,
     datasets: [{
-      label: 'Retention Score',
+      label: 'Quiz score',
       data: scores,
       borderColor: 'var(--accent)',
       backgroundColor: 'rgba(180,145,90,0.12)',
@@ -73,7 +73,7 @@ export default function AnalyticsPage() {
     plugins: {
       legend: { display: false },
       tooltip: {
-        callbacks: { label: ctx => `${ctx.parsed.y.toFixed(1)} retention` },
+        callbacks: { label: ctx => `${ctx.parsed.y.toFixed(1)}% quiz score` },
       },
     },
     scales: {
@@ -136,10 +136,10 @@ export default function AnalyticsPage() {
         <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
             <h1 className="newsreader" style={{ fontSize: '2.1rem', marginBottom: '0.3rem', color: 'var(--text-primary)' }}>
-              Progress Analytics
+              Quiz Progress
             </h1>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.93rem', margin: 0 }}>
-              {user?.student_id ? `${user.student_id} · ` : ''}Retention trends and study performance overview
+              {user?.student_id ? `${user.student_id} · ` : ''}Scores recorded from your quiz attempts
             </p>
           </div>
           <Link to="/log" className="glow-button" style={{ textDecoration: 'none', fontSize: '0.88rem', padding: '0.55rem 1.25rem' }}>
@@ -159,8 +159,8 @@ export default function AnalyticsPage() {
         {error && !loading && (
           <div className="glass-panel" style={{ padding: '2rem', textAlign: 'center' }}>
             <p style={{ color: '#f87171', marginBottom: '1rem' }}>{error}</p>
-            <Link to="/log" className="glow-button" style={{ textDecoration: 'none', fontSize: '0.88rem' }}>
-              Log Your First Session
+            <Link to="/quiz-setup" className="glow-button" style={{ textDecoration: 'none', fontSize: '0.88rem' }}>
+              Create a Quiz
             </Link>
           </div>
         )}
@@ -171,10 +171,10 @@ export default function AnalyticsPage() {
             <div style={{ fontSize: '2.5rem', marginBottom: '1rem' }}>📊</div>
             <h2 className="newsreader" style={{ fontSize: '1.5rem', marginBottom: '0.5rem' }}>No data yet</h2>
             <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem', fontSize: '0.92rem' }}>
-              Log at least one study session to see your retention analytics.
+              Take a quiz generated from your uploaded study material to record your first score.
             </p>
-            <Link to="/log" className="glow-button" style={{ textDecoration: 'none' }}>
-              Log First Session
+            <Link to="/quiz-setup" className="glow-button" style={{ textDecoration: 'none' }}>
+              Create a Quiz
             </Link>
           </div>
         )}
@@ -184,17 +184,17 @@ export default function AnalyticsPage() {
           <>
             {/* Summary stat cards */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-              <StatCard icon="📋" label="Total Sessions" value={totalLogs} sub="study logs recorded" />
+              <StatCard icon="📋" label="Quiz Attempts" value={totalLogs} sub="scores recorded" />
               <StatCard
                 icon="🧠"
-                label="Avg Retention"
-                value={`${avgRetention}%`}
-                sub="across all sessions"
-                accent={avgRetention >= 75 ? '#4ade80' : avgRetention >= 50 ? 'var(--accent)' : '#f87171'}
+                label="Average Quiz Score"
+                value={`${avgScore}%`}
+                sub="across recent attempts"
+                accent={avgScore >= 75 ? '#4ade80' : avgScore >= 50 ? 'var(--accent)' : '#f87171'}
               />
               <StatCard
                 icon="🏆"
-                label="Best Session"
+                label="Highest Score"
                 value={`${best}%`}
                 sub="peak performance"
                 accent="#4ade80"
@@ -215,13 +215,13 @@ export default function AnalyticsPage() {
               />
             </div>
 
-            {/* Retention over time */}
+            {/* Quiz scores over time */}
             <div className="glass-panel" style={{ padding: '1.75rem 2rem', marginBottom: '1.5rem' }}>
               <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '0.4rem', color: 'var(--text-primary)' }}>
-                Retention Score Over Time
+                Quiz Scores Over Time
               </h3>
               <p style={{ fontSize: '0.83rem', color: 'var(--text-muted)', marginBottom: '1.25rem', marginTop: 0 }}>
-                Your logged retention scores, session by session.
+                Scores from the most recent quiz attempts.
               </p>
               <Line data={lineData} options={lineOptions} />
             </div>
@@ -232,7 +232,7 @@ export default function AnalyticsPage() {
                 Score Distribution
               </h3>
               <p style={{ fontSize: '0.83rem', color: 'var(--text-muted)', marginBottom: '1.25rem', marginTop: 0 }}>
-                How often your retention score falls in each range.
+                Number of attempts in each score range.
               </p>
               <Bar data={barData} options={barOptions} />
             </div>
@@ -242,9 +242,8 @@ export default function AnalyticsPage() {
               <span style={{ fontSize: '1.4rem', flexShrink: 0 }}>💡</span>
               <div>
                 <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-                  <strong style={{ color: 'var(--accent)' }}>Improve accuracy:</strong>{' '}
-                  CogniSync's retention model retrains as you log more sessions. For best predictions, log consistently
-                  and take quizzes after studying. Use the{' '}
+                  <strong style={{ color: 'var(--accent)' }}>Build your study history:</strong>{' '}
+                  Log study sessions and take quizzes after studying. CogniSync is collecting the outcome data needed to evaluate its future prediction models. Use the{' '}
                   <Link to="/simulator" style={{ color: 'var(--accent)' }}>What-If Simulator</Link>{' '}
                   to find your optimal study conditions.
                 </p>

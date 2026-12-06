@@ -22,6 +22,9 @@ yarn-error.log*
 **/build/
 frontend-react/build/
 .env.local
+.env
+.env.*
+!.env.example
 .env.development.local
 .env.test.local
 .env.production.local
@@ -35,6 +38,7 @@ backend/cognisync.db
 # User File Uploads & Temp Storage
 backend/uploads/*
 !backend/uploads/.gitkeep
+backend/vector_store/
 
 # Machine Learning Large Artifacts & Heavy Checkpoints
 fatigue_model/models/*.joblib

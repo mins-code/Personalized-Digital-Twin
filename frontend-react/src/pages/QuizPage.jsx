@@ -8,6 +8,10 @@ export default function QuizPage() {
   const navigate  = useNavigate();
   const questions = location.state?.questions || [];
   const topic     = location.state?.topic     || 'Quiz';
+  const subject   = location.state?.subject   || '';
+  const difficulty = location.state?.difficulty || 'medium';
+  const studySession = location.state?.studySession || null;
+  const studySessionId = location.state?.studySessionId || null;
 
   const [answers,  setAnswers]  = useState({});   // { qIdx: optionString }
   const [revealed, setRevealed] = useState(false);
@@ -15,6 +19,7 @@ export default function QuizPage() {
   const [submitting, setSubmitting] = useState(false);
   const [calibrateMsg, setCalibrateMsg] = useState('');
   const [score, setScore] = useState(null);
+  const [submitError, setSubmitError] = useState('');
 
   const totalQ   = questions.length;
   const answered = Object.keys(answers).length;
@@ -37,15 +42,17 @@ export default function QuizPage() {
   const handleSubmitScore = async () => {
     setSubmitting(true);
     const pct = calculateScore();
-    setScore(pct);
     try {
-      const res = await submitQuizScore(pct);
+      const res = await submitQuizScore({ score: pct, topic, subject, difficulty, total_questions: totalQ,
+        study_session: studySession, study_session_id: studySessionId });
       setCalibrateMsg(res.data.message || `Score: ${pct}% — Neural calibration complete.`);
+      setScore(pct);
+      setSubmitted(true);
     } catch (err) {
-      setCalibrateMsg(`Score: ${pct}% — Calibration unavailable (no active study log).`);
+      setSubmitError(err?.response?.data?.error || 'Could not save the quiz and study session. Your answers are still here; try submitting again.');
+      setCalibrateMsg(`Score: ${pct}% — Saving failed; submit again after fixing the issue.`);
     } finally {
       setSubmitting(false);
-      setSubmitted(true);
     }
   };
 
@@ -123,11 +130,13 @@ export default function QuizPage() {
                     );
                   })}
                 </div>
+                {revealed && q.source && <p style={{ marginTop: '1rem', padding: '.75rem', borderLeft: '2px solid var(--secondary-fixed)', color: 'var(--on-surface-variant)', fontSize: '.82rem', lineHeight: 1.6 }}><strong>From your material{q.source_page ? ` · page ${q.source_page}` : ''}:</strong> {q.source}</p>}
               </div>
             );
           })}
         </div>
 
+        {submitError && <p className="msg-error" style={{ textAlign: 'center', marginBottom: '1rem' }}>{submitError}</p>}
         {/* Controls */}
         {!submitted ? (
           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>

@@ -17,6 +17,10 @@ shap>=0.44.0
 
 # Document Ingestion & PDF Processing (RAG)
 PyMuPDF>=1.23.0
+google-genai>=1.0.0
+chromadb>=1.0.0
+# grpcio 1.81.1 matches the working Windows runtime in the existing CogniSync setup.
+grpcio==1.81.1
 
 # Visualization & Data Analysis
 matplotlib>=3.8.0

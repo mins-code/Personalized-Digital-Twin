@@ -5,18 +5,18 @@ import NoiseOverlay from '../components/NoiseOverlay';
 const features = [
   {
     icon: 'psychology',
-    title: 'Personalised Prediction',
-    desc: 'Your own retention model learns from your quiz history and study context to predict when you study most effectively.',
+    title: 'Study planning',
+    desc: 'Explore schedule windows using your recorded classes, study logs and available context. Estimates remain experimental while CogniSync collects outcome data.',
   },
   {
     icon: 'auto_stories',
     title: 'Study Workspace',
-    desc: 'Upload lecture PDFs, generate topic quizzes and get source-grounded summaries — all from your own material.',
+    desc: 'Upload lecture PDFs, retrieve relevant passages, review source-based summaries and create grounded topic quizzes.',
   },
   {
     icon: 'schedule',
-    title: 'Smart Window Planner',
-    desc: 'Compare candidate study times against your predicted retention, workload and schedule to find the best window.',
+    title: 'What-if planner',
+    desc: 'Compare study-time scenarios against your available schedule and recorded context with clear experimental estimates.',
   },
 ];
 
@@ -68,7 +68,7 @@ export default function LandingPage() {
           marginBottom: '3rem',
         }}>
           Predict your quiz performance. Discover your best study windows.
-          Adapt your learning with a personalised AI model that grows with you.
+          Build a study history, work with your course material and explore study-time scenarios.
         </p>
 
         <div className="flex gap-4" style={{ flexWrap: 'wrap', justifyContent: 'center' }}>

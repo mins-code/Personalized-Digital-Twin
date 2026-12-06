@@ -59,17 +59,24 @@ export const uploadSyllabus = (file) => {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
 };
+export const getSyllabusUploadJob = (jobId) => api.get(`/api/upload-jobs/${jobId}`);
+export const confirmSyllabusSubject = (jobId, subject, action = 'confirm') =>
+  api.post(`/api/upload-jobs/${jobId}/subject`, { subject, action });
 
 export const listSyllabuses = () => api.get('/api/syllabuses');
 export const deleteSyllabus = () => api.post('/api/delete-syllabus');
 export const deleteSingleSyllabus = (filename) =>
   api.post('/api/delete-single-syllabus', { filename });
+export const listSavedSummaries = () => api.get('/api/summaries');
+export const saveSummary = (summary) => api.post('/api/summaries', summary);
+export const deleteSavedSummary = (id) => api.delete(`/api/summaries/${id}`);
 
 /* ── Quiz ────────────────────────────────────────────────── */
-export const generateQuiz = (topic, selected_files, quantity, difficulty) =>
-  api.post('/api/generate-quiz', { topic, selected_files, quantity, difficulty });
+export const generateQuiz = (topic, subject, selected_files, quantity, difficulty) =>
+  api.post('/api/generate-quiz', { topic, subject, selected_files, quantity, difficulty });
+export const summarizeMaterial = (selected_files, topic = '', subject = '') =>
+  api.post('/api/summarize-material', { selected_files, topic, subject });
 
-export const submitQuizScore = (score, topic, difficulty, total_questions) => 
-  api.post('/api/submit-quiz-score', { score, topic, difficulty, total_questions });
+export const submitQuizScore = (payload) => api.post('/api/submit-quiz-score', payload);
 
 export default api;

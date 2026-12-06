@@ -7,7 +7,11 @@ import {
   uploadSchedulePDF,
   listSyllabuses, 
   deleteSyllabus, 
-  deleteSingleSyllabus 
+  deleteSingleSyllabus,
+  getSyllabusUploadJob,
+  confirmSyllabusSubject,
+  listSavedSummaries,
+  deleteSavedSummary,
 } from '../api';
 import {
   Chart as ChartJS,
@@ -27,18 +31,25 @@ export default function DashboardPage() {
   const [syllabuses, setSyllabuses] = useState([]);
   const [uploading, setUploading]   = useState(false);
   const [uploadMsg, setUploadMsg]   = useState('');
+  const [uploadState, setUploadState] = useState(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [deleteStatus, setDeleteStatus] = useState(null);
+  const [savedSummaries, setSavedSummaries] = useState([]);
+  const [subjectPrompt, setSubjectPrompt] = useState(null);
+  const [subjectEdit, setSubjectEdit] = useState('');
+  const subjectResolver = useRef(null);
   const [loading, setLoading]       = useState(true);
   
   const scheduleInputRef = useRef(null);
   const syllabusInputRef = useRef(null);
 
   const fetchDashboardData = () => {
-    Promise.all([getDashboardStats(), getDashboardMeta(), listSyllabuses()])
-      .then(([statsRes, metaRes, sylRes]) => {
+    return Promise.all([getDashboardStats(), getDashboardMeta(), listSyllabuses(), listSavedSummaries()])
+      .then(([statsRes, metaRes, sylRes, summariesRes]) => {
         setChartData({
           labels: statsRes.data.labels,
           datasets: [{
-            label: 'Predicted Retention (%)',
+            label: 'Quiz score (%)',
             data: statsRes.data.scores,
             borderColor: '#b4915a',
             backgroundColor: 'rgba(180, 145, 90, 0.12)',
@@ -53,9 +64,38 @@ export default function DashboardPage() {
         });
         setMeta(metaRes.data);
         setSyllabuses(sylRes.data.syllabuses || []);
+        setSavedSummaries(summariesRes.data.summaries || []);
       })
       .catch((err) => console.error("Error loading dashboard data:", err))
       .finally(() => setLoading(false));
+  };
+
+  const handleDeletePdf = async file => {
+    setDeleteStatus({ filename: file.filename, state: 'deleting', message: '' });
+    try {
+      const response = await deleteSingleSyllabus(file.filename);
+      await fetchDashboardData();
+      setDeleteStatus({ filename: file.filename, state: 'success', message: response.data.message || 'PDF deleted.' });
+      setTimeout(() => setDeleteStatus(current => current?.filename === file.filename ? null : current), 4000);
+    } catch (err) {
+      setDeleteStatus({ filename: file.filename, state: 'error',
+        message: err?.response?.data?.error || 'Could not delete this PDF. Check that the backend is running, then retry.' });
+    }
+  };
+
+  const answerSubjectPrompt = value => {
+    subjectResolver.current?.(value);
+    subjectResolver.current = null;
+    setSubjectPrompt(null);
+  };
+
+  const handleDeleteSummary = async id => {
+    try {
+      await deleteSavedSummary(id);
+      setSavedSummaries(items => items.filter(item => item.id !== id));
+    } catch (err) {
+      setUploadMsg(err?.response?.data?.error || 'Could not delete this summary.');
+    }
   };
 
   useEffect(() => {
@@ -68,8 +108,8 @@ export default function DashboardPage() {
     setUploading(true);
     setUploadMsg('');
     try {
-      await uploadSchedulePDF(file, category);
-      setUploadMsg(`Successfully uploaded and parsed ${category}!`);
+      const response = await uploadSchedulePDF(file, category);
+      setUploadMsg(response.data.message || `Uploaded ${category} PDF.`);
       fetchDashboardData();
     } catch (err) {
       setUploadMsg(err?.response?.data?.error || 'Failed to upload schedule.');
@@ -78,21 +118,75 @@ export default function DashboardPage() {
     }
   };
 
-  const handleSyllabusUpload = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+  const handleSyllabusUpload = async (fileList) => {
+    const files = Array.from(fileList || []).filter(file => file.name.toLowerCase().endsWith('.pdf'));
+    if (!files.length) {
+      setUploadMsg('Choose or drop a PDF file.');
+      return;
+    }
     setUploading(true);
     setUploadMsg('');
     try {
-      await uploadSyllabus(file);
-      setUploadMsg('Study material indexed successfully!');
-      fetchDashboardData();
+      for (let index = 0; index < files.length; index++) {
+        const file = files[index];
+        const response = await uploadSyllabus(file);
+        const jobId = response.data.job_id;
+        if (!jobId) throw new Error('The server did not start the PDF processing job.');
+        let job = response.data;
+        let folderRefreshed = false;
+        setUploadState({ ...job, fileName: file.name, fileIndex: index + 1, totalFiles: files.length });
+        while (job.status === 'processing') {
+          await new Promise(resolve => setTimeout(resolve, 900));
+          const status = await getSyllabusUploadJob(jobId);
+          job = status.data;
+          setUploadState({ ...job, fileName: file.name, fileIndex: index + 1, totalFiles: files.length });
+          if (job.status === 'awaiting_subject') {
+            setSubjectEdit(job.suggested_subject || '');
+            const chosenSubject = await new Promise(resolve => {
+              subjectResolver.current = resolve;
+              setSubjectPrompt({ jobId, suggested: job.suggested_subject || '', fileName: file.name });
+            });
+            await confirmSyllabusSubject(jobId, chosenSubject || '', chosenSubject ? 'confirm' : 'cancel');
+            if (!chosenSubject) {
+              job = { ...job, status: 'cancelled' };
+              break;
+            }
+            job = { ...job, status: 'processing', stage: `Using subject folder: ${chosenSubject}`, subject: chosenSubject };
+            setUploadState({ ...job, fileName: file.name, fileIndex: index + 1, totalFiles: files.length });
+            continue;
+          }
+          if (job.subject && !folderRefreshed) {
+            fetchDashboardData();
+            folderRefreshed = true;
+          }
+        }
+        if (job.status === 'cancelled') {
+          setUploadMsg(`Cancelled ${file.name}.`);
+          continue;
+        }
+        if (job.status !== 'completed') throw new Error(job.error || `Could not process ${file.name}.`);
+        setUploadMsg(`${file.name} → ${job.subject} folder (${job.chunk_count} indexed chunks).`);
+        fetchDashboardData();
+      }
     } catch (err) {
-      setUploadMsg(err?.response?.data?.error || 'Failed to upload study material.');
+      setUploadMsg(err?.response?.data?.error || err.message || 'Failed to upload study material.');
     } finally {
       setUploading(false);
+      setUploadState(null);
+      fetchDashboardData();
     }
   };
+
+  const handleSyllabusInput = event => {
+    handleSyllabusUpload(event.target.files);
+    event.target.value = '';
+  };
+
+  const subjectFolders = syllabuses.reduce((folders, file) => {
+    const name = file.subject || 'Subject pending';
+    (folders[name] ||= []).push(file);
+    return folders;
+  }, {});
 
   if (loading) {
     return (
@@ -142,7 +236,7 @@ export default function DashboardPage() {
             </div>
           </div>
           {uploadMsg && (
-            <p style={{ fontSize: '0.85rem', color: '#4ade80', marginTop: '0.5rem', textAlign: 'right' }}>{uploadMsg}</p>
+            <p style={{ fontSize: '0.85rem', color: /failed|could not|error|choose/i.test(uploadMsg) ? '#f87171' : '#4ade80', marginTop: '0.5rem', textAlign: 'right' }}>{uploadMsg}</p>
           )}
         </div>
 
@@ -157,47 +251,47 @@ export default function DashboardPage() {
             }} />
             
             <span className="label-sm" style={{ color: 'var(--tertiary-fixed)', display: 'block', marginBottom: '0.5rem' }}>
-              STUDY-TIME RECOMMENDATION ENGINE (PRD v1.2)
+              SCHEDULE-BASED STUDY WINDOWS
             </span>
             <h2 style={{
               fontFamily: 'Newsreader, serif', fontSize: 'clamp(1.75rem, 2.5vw, 2.5rem)',
               color: 'var(--primary)', marginBottom: '1.25rem', lineHeight: 1.3,
             }}>
-              Your peak cognitive window today is at{' '}
+              Your next conflict-free study window is{' '}
               <span style={{ color: 'var(--tertiary-fixed)', borderBottom: '2px dashed var(--tertiary-fixed)' }}>
-                {best_time}
+                {best_time || 'unavailable'}
               </span>
             </h2>
 
             {/* Context Indicators: Fatigue (RF), Commute, Workload */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1.25rem', marginTop: '1.5rem' }}>
               <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.85rem 1rem', borderRadius: 8 }}>
-                <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Trained Fatigue Level</span>
+                <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Personal readiness</span>
                 <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--text-primary)', fontSize: '1rem' }}>
-                  {fatigue_status?.fatigue_label || 'A little bit'}
+                  {fatigue_status?.fatigue_label || 'Insufficient data'}
                 </p>
                 <span style={{ fontSize: '0.7rem', color: '#4ade80' }}>
-                  {fatigue_status?.readiness_score !== undefined ? `${fatigue_status.readiness_score}% Cognitive Readiness` : '82% Cognitive Readiness'}
+                  {fatigue_status?.readiness_score != null ? `${fatigue_status.readiness_score}% estimated from your check-ins` : (fatigue_status?.message || 'No sleep and restedness check-ins yet')}
                 </span>
               </div>
 
               <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.85rem 1rem', borderRadius: 8 }}>
                 <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Commute Context</span>
                 <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--text-primary)', fontSize: '1rem' }}>
-                  +{commute_status?.deviation_min ?? 3} min delay
+                  {commute_status?.deviation_min != null ? `${commute_status.deviation_min > 0 ? '+' : ''}${commute_status.deviation_min} min deviation` : 'No commute record'}
                 </p>
                 <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                  Actual: {commute_status?.actual_duration_min ?? 38}m (Google: {commute_status?.expected_duration_min ?? 35}m)
+                  {commute_status?.actual_duration_min != null ? `Actual: ${commute_status.actual_duration_min}m (expected: ${commute_status.expected_duration_min}m)` : 'Add commute records to personalize this context'}
                 </span>
               </div>
 
               <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.85rem 1rem', borderRadius: 8 }}>
                 <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Academic Workload</span>
                 <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--text-primary)', fontSize: '1rem' }}>
-                  {workload_metrics?.load_level || 'Moderate'} ({workload_metrics?.workload_score || 35} / 100)
+                  {workload_metrics?.load_level || 'No schedule data'} ({workload_metrics?.workload_score ?? 0} / 100)
                 </p>
                 <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                  {workload_metrics?.class_hours_day || 2}h Classes · {workload_metrics?.scheduled_free_hours_day || 12}h Free
+                  {workload_metrics?.class_hours_day ?? 0}h Classes · {workload_metrics?.scheduled_free_hours_day ?? 0}h Free
                 </span>
               </div>
             </div>
@@ -214,7 +308,7 @@ export default function DashboardPage() {
                 Ranked Free Slots
               </h3>
               <p style={{ color: 'var(--on-surface-variant)', fontSize: '0.8rem', marginTop: '0.25rem' }}>
-                Classes and travel periods excluded.
+                Based on recorded academic events; no travel times are assumed.
               </p>
             </div>
 
@@ -230,9 +324,7 @@ export default function DashboardPage() {
                       <span style={{ fontWeight: 600, fontSize: '0.88rem' }}>{w.start_time} - {w.end_time}</span>
                       <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)' }}>{w.reason}</span>
                     </div>
-                    <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--accent)' }}>
-                      {w.predicted_effectiveness}%
-                    </span>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Open</span>
                   </div>
                 ))
               ) : (
@@ -242,18 +334,18 @@ export default function DashboardPage() {
 
             <div style={{ marginTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.75rem' }}>
               <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                Twin Retraining: {log_count} / 14 sessions logged ({progress_percentage}%)
+                {log_count || 0} study sessions recorded
               </span>
             </div>
           </div>
 
-          {/* ── 3. Retention & Assessment Trends ── */}
+          {/* ── 3. Quiz score history ── */}
           <div className="col-8 glass-panel card">
             <h3 style={{ fontFamily: 'Newsreader, serif', fontSize: '1.35rem', color: 'var(--primary)', marginBottom: '0.25rem' }}>
-              Topic Assessment & Retention History
+              Quiz Score History
             </h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: '1.25rem' }}>
-              Observed quiz attempts and topic calibration scores.
+              Recorded outcomes from your recent quiz attempts.
             </p>
             {chartData && (
               <div style={{ height: 260 }}>
@@ -277,44 +369,105 @@ export default function DashboardPage() {
           <div className="col-4 glass-panel card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
               <h3 style={{ fontFamily: 'Newsreader, serif', fontSize: '1.35rem', color: 'var(--primary)' }}>Study Workspace</h3>
-              <button 
+              <button
                 onClick={() => syllabusInputRef.current?.click()} 
+                disabled={uploading}
                 style={{ background: 'transparent', border: '1px solid rgba(255,255,255,0.2)', color: 'var(--text-primary)', borderRadius: 4, padding: '0.25rem 0.6rem', fontSize: '0.75rem', cursor: 'pointer' }}
               >
-                + Add PDF
+                {uploading ? 'Processing…' : '+ Add PDF'}
               </button>
-              <input type="file" ref={syllabusInputRef} style={{ display: 'none' }} accept=".pdf" onChange={handleSyllabusUpload} />
+              <input type="file" ref={syllabusInputRef} style={{ display: 'none' }} accept=".pdf,application/pdf" multiple onChange={handleSyllabusInput} />
             </div>
             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-              Uploaded lecture & textbook material parsed for RAG quiz generation.
+              Drop course PDFs here. CogniSync classifies each document, creates its subject folder, and saves its searchable chunks.
             </p>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: 220, overflowY: 'auto' }}>
-              {syllabuses.length > 0 ? (
-                syllabuses.map((s, idx) => (
-                  <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(255,255,255,0.03)', padding: '0.5rem 0.75rem', borderRadius: 6 }}>
-                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '180px' }}>
-                      <span style={{ fontSize: '0.82rem', fontWeight: 500 }}>{s.display_name}</span>
-                      <span style={{ display: 'block', fontSize: '0.68rem', color: 'var(--accent)' }}>{s.category || 'study_pdf'}</span>
-                    </div>
-                    <button 
-                      onClick={async () => {
-                        await deleteSingleSyllabus(s.filename);
-                        fetchDashboardData();
-                      }}
-                      style={{ background: 'transparent', border: 'none', color: '#f87171', fontSize: '0.75rem', cursor: 'pointer' }}
-                    >
-                      Delete
-                    </button>
+            <div
+              onDragOver={event => { event.preventDefault(); setDragOver(true); }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={event => { event.preventDefault(); setDragOver(false); handleSyllabusUpload(event.dataTransfer.files); }}
+              style={{ border: `1px dashed ${dragOver ? 'var(--accent)' : 'rgba(255,255,255,0.24)'}`, borderRadius: 10,
+                background: dragOver ? 'rgba(180,145,90,0.12)' : 'rgba(255,255,255,0.025)', padding: '1rem',
+                textAlign: 'center', marginBottom: '1rem', transition: 'all .18s ease' }}
+            >
+              <span className="material-symbols-outlined" style={{ color: 'var(--accent)', fontSize: '1.7rem' }}>drive_folder_upload</span>
+              <div style={{ fontSize: '.78rem', color: 'var(--text-primary)' }}>Drag and drop PDF files</div>
+              <div style={{ fontSize: '.68rem', color: 'var(--text-muted)', marginTop: '.2rem' }}>or choose files with “Add PDF”</div>
+            </div>
+
+            {uploadState && <div aria-live="polite" style={{ marginBottom: '1rem', padding: '.8rem', borderRadius: 8, background: 'rgba(255,255,255,0.04)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '.5rem', fontSize: '.72rem' }}>
+                <span>{uploadState.fileIndex}/{uploadState.totalFiles} · {uploadState.fileName}</span>
+                <span>{Math.round((uploadState.progress || 0) * 100)}%</span>
+              </div>
+              <div style={{ height: 4, borderRadius: 5, background: 'rgba(255,255,255,.12)', margin: '.5rem 0' }}>
+                <div style={{ width: `${Math.round((uploadState.progress || 0) * 100)}%`, height: '100%', borderRadius: 5, background: 'var(--accent)', transition: 'width .25s ease' }} />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '.35rem', fontSize: '.7rem', color: 'var(--text-muted)' }}>
+                <span className="material-symbols-outlined upload-spinner" style={{ fontSize: '.9rem' }}>progress_activity</span>
+                {uploadState.stage}
+              </div>
+            </div>}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', maxHeight: 340, overflowY: 'auto' }}>
+              {Object.keys(subjectFolders).length ? Object.entries(subjectFolders).map(([subject, files]) => (
+                <details key={subject} open style={{ border: '1px solid rgba(255,255,255,0.09)', borderRadius: 8, background: 'rgba(255,255,255,0.025)' }}>
+                  <summary style={{ display: 'flex', alignItems: 'center', gap: '.45rem', cursor: 'pointer', padding: '.65rem .75rem', fontSize: '.82rem', fontWeight: 600, color: 'var(--accent)' }}>
+                    <span className="material-symbols-outlined" style={{ fontSize: '1.1rem' }}>folder</span>
+                    {subject}<span style={{ marginLeft: 'auto', fontSize: '.68rem', color: 'var(--text-muted)' }}>{files.length} PDF{files.length === 1 ? '' : 's'}</span>
+                  </summary>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '.3rem', padding: '0 .6rem .6rem' }}>
+                    {files.map(file => <div key={file.filename} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '.4rem', padding: '.45rem .5rem', background: 'rgba(255,255,255,0.035)', borderRadius: 5 }}>
+                      <span title={file.display_name} style={{ fontSize: '.75rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.display_name}</span>
+                      <button onClick={() => handleDeletePdf(file)} disabled={deleteStatus?.state === 'deleting'}
+                        style={{ flexShrink: 0, background: 'transparent', border: 'none', color: '#f87171', fontSize: '.68rem', cursor: deleteStatus?.state === 'deleting' ? 'wait' : 'pointer' }}>
+                        {deleteStatus?.filename === file.filename && deleteStatus.state === 'deleting' ? 'Deleting…' : 'Delete'}
+                      </button>
+                      {deleteStatus?.filename === file.filename && deleteStatus.message && <span role="status" style={{ flexBasis: '100%', fontSize: '.68rem', color: deleteStatus.state === 'error' ? '#f87171' : '#4ade80' }}>{deleteStatus.message}</span>}
+                    </div>)}
                   </div>
-                ))
-              ) : (
+                </details>
+              )) : (
                 <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>No study documents uploaded yet.</p>
               )}
             </div>
           </div>
 
         </div>
+
+        <section className="glass-panel card" style={{ marginTop: '1.25rem' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap', marginBottom: '.85rem' }}>
+            <div>
+              <span className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>YOUR LIBRARY</span>
+              <h2 style={{ fontFamily: 'Newsreader, serif', fontSize: '1.5rem', color: 'var(--primary)', marginTop: '.25rem' }}>Saved summaries</h2>
+            </div>
+            <span style={{ fontSize: '.75rem', color: 'var(--text-muted)' }}>{savedSummaries.length} saved</span>
+          </div>
+          {savedSummaries.length ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '.75rem' }}>
+            {savedSummaries.map(item => <details key={item.id} className="saved-summary">
+              <summary><span>{item.title}</span><button type="button" onClick={event => { event.preventDefault(); event.stopPropagation(); handleDeleteSummary(item.id); }}>Delete</button></summary>
+              <small>{item.subject}{item.topic ? ` · ${item.topic}` : ''} · {item.created_at}</small>
+              <p>{item.summary}</p>
+            </details>)}
+          </div> : <p style={{ fontSize: '.85rem', color: 'var(--text-muted)', margin: 0 }}>Summaries you save from Study tools will appear here.</p>}
+        </section>
+
+        {subjectPrompt && <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) answerSubjectPrompt(null); }}
+          style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', padding: '1rem', background: 'rgba(0,0,0,.68)', backdropFilter: 'blur(6px)' }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="subject-confirm-title" className="glass-panel"
+            style={{ width: 'min(100%, 460px)', borderRadius: 'var(--radius-xl)', padding: '1.5rem', boxShadow: '0 24px 80px rgba(0,0,0,.45)' }}>
+            <span className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>PDF SUBJECT</span>
+            <h2 id="subject-confirm-title" style={{ fontFamily: 'Newsreader, serif', fontSize: '1.65rem', margin: '.35rem 0 .5rem' }}>Confirm this folder name</h2>
+            <p style={{ color: 'var(--on-surface-variant)', fontSize: '.88rem', marginBottom: '1rem' }}>Gemini classified “{subjectPrompt.fileName}” as <strong>{subjectPrompt.suggested}</strong>. Keep it or edit the subject before CogniSync creates the folder.</p>
+            <label className="label-sm" htmlFor="confirmed-subject">Subject name</label>
+            <input id="confirmed-subject" autoFocus maxLength={100} className="ghost-input" value={subjectEdit}
+              onChange={event => setSubjectEdit(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && subjectEdit.trim()) answerSubjectPrompt(subjectEdit.trim()); }} />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '.65rem', marginTop: '1.25rem' }}>
+              <button type="button" className="secondary-button" onClick={() => answerSubjectPrompt(null)}>Cancel upload</button>
+              <button type="button" className="glow-button" disabled={!subjectEdit.trim()} onClick={() => answerSubjectPrompt(subjectEdit.trim())}>Confirm subject</button>
+            </div>
+          </section>
+        </div>}
       </main>
     </div>
   );

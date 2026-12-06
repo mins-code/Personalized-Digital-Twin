@@ -1,47 +1,108 @@
-# CogniSync: Integrated Full-Stack Application
+# CogniSync: setup and end-to-end verification
 
-This repository contains the complete, PRD-compliant CogniSync system connecting the React frontend, the Flask backend, and the trained Machine Learning & Fatigue Models.
+This guide covers the current Flask API, React interface, Gemini study tools, persistent ChromaDB index, and the personal models. Run commands from the repository root in PowerShell unless a step says otherwise.
 
----
+## 1. Configure Gemini (required for PDF classification, summaries, and quizzes)
 
-## Architecture Overview
+1. Create a Gemini API key in Google AI Studio.
+2. Copy `.env.example` to `.env` in the repository root.
+3. Open `.env` and set `GEMINI_API_KEY` to your key. Keep the key private and do not commit `.env`.
+4. The app requests `gemini-2.5-flash` for classification, summaries, and quizzes. It falls back to `gemini-3.5-flash-lite` if the configured model is unavailable. PDF vectors use `gemini-embedding-001` with 3072 dimensions; Chroma collection names are versioned by model and dimension.
 
-1. **`frontend-react/`**: React 18 single-page application using React Router v6, Chart.js, and responsive glass-morphism styling.
-2. **`backend/`**: Lightweight Flask server implementing RESTful endpoints strictly aligned with PRD v1.2:
-   - Session-based pseudonymous authentication (`/register`, `/login`, `/logout`, `/api/me`)
-   - Study log synchronization without mood/stress variables (`/log`, `/api/study-logs`)
-   - Dashboard statistics & meta indicators (`/api/dashboard-stats`, `/api/dashboard-meta`)
-   - What-If Simulator with circadian and sleep sweeps (`/api/predict-instant`)
-   - RAG syllabus indexing and PDF text extraction via PyMuPDF (`/api/upload-syllabus`, `/api/syllabuses`)
-   - AI quiz question generator and objective calibration (`/api/generate-quiz`, `/api/submit-quiz-score`)
-3. **`fatigue_model/`**: Trained Random Forest (`random_forest_model.joblib`) and Logistic Regression models evaluated on 16 physiological & behavioural features. The backend dynamically uses these models to provide non-clinical fatigue status on the dashboard (PRD Section 6.10).
-
----
-
-## How to Run Backend and Frontend Together
-
-### Terminal 1: Start the Backend (Port 5000)
+PowerShell alternative for the current terminal only:
 
 ```powershell
-cd backend
-python app.py
+$env:GEMINI_API_KEY = "your-key"
+$env:COGNISYNC_SECRET_KEY = "a-long-random-local-secret"
 ```
 
-You should see:
-```text
-============================================================
-CogniSync Backend Server starting on http://localhost:5000
-Connected to PRD v1.2 Specifications & Fatigue Models
-============================================================
+## 2. Install and start the backend
+
+In a PowerShell window at the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe backend\app.py
 ```
 
-### Terminal 2: Start the React Frontend (Port 3000)
+Keep this window open. Flask initializes and upgrades `backend/cognisync.db` on startup. The migration adds missing columns, including `users.home_location` and `users.college_location`, without dropping existing rows. The API listens at `http://localhost:5000`.
+
+## 3. Start the frontend
+
+Open a second PowerShell window at the repository root:
 
 ```powershell
 cd frontend-react
-npm install
-npm start
+npm.cmd install
+npm.cmd start
 ```
 
-The frontend will start at **http://localhost:3000** and automatically route API requests to the Flask server at **http://localhost:5000** through the configured proxy.
+Open `http://localhost:3000` after the development server reports it is ready. The frontend development proxy forwards API calls to Flask and keeps the login session cookie.
 
+## 4. Check registration, login, and database migration
+
+1. In a fresh browser session, select **Register** and create an account using a unique Student ID and matching passwords.
+2. Expected: registration succeeds and opens Dashboard. The old `no column named home_location` SQLite error should no longer occur after the backend restart/migration.
+3. Select **Logout**, then sign in with the new account. Refresh once.
+4. Expected: login remains active after refresh. A wrong password shows an invalid-credentials message.
+5. Open Developer Tools → **Network**. While signed in, `GET /api/me` should return 200 with `authenticated: true`. After logout it should return 200 with `authenticated: false`; protected endpoints should return 401 when called signed out.
+
+If registration still reports an old schema error, stop Flask and start it again from this checkout so `init_db()` can run the migration. Do not delete the database to fix a schema mismatch.
+
+## 5. Check subject classification and PDF storage
+
+Use a text-based course PDF with a clear subject. Scanned image-only PDFs are not supported because no OCR pipeline is installed.
+
+1. On Dashboard, drag one or more course PDFs into **Study Workspace**, or select **Add PDF**.
+2. Expected: a live status shows extraction, Gemini subject classification, chunk embedding, and index storage. The HTTP request returns quickly while an authenticated background job continues processing. If a job fails, its error appears beside the progress indicator.
+3. As soon as Gemini identifies the subject, the dashboard creates/refreshes that expandable subject folder while chunk embedding continues. Each PDF is stored under `backend/uploads/<user-id>/<subject-slug>/`; its page-aware text chunks, Gemini embeddings, subject and source metadata are persisted in `backend/vector_store/` through ChromaDB.
+4. Upload a second subject's PDF. Expected: it appears under a separate folder in Dashboard, Study tools and What-if planner.
+5. Upload an unreadable/scanned PDF. Expected: the job reports a clear extraction error rather than creating a generic document.
+6. If the API returns a missing-key error, check `.env` and restart Flask; the React process does not need the Gemini key.
+
+## 6. Check study log, manual sleep, quiz linking, and score history
+
+1. Open **Study log**. Enter the subject and study duration. You can type any subject; classified PDF subjects appear as suggestions. Choose a topic later in Study tools when creating a summary or quiz. For manual sleep, enter approximate hours slept, choose sleep quality (1–5), and choose how rested you feel (1–5). These are optional and intended for students without a wearable.
+2. Select **Confirm & Save Study Session**. Expected: it appears in Recent Confirmed Sessions and is persisted after a refresh.
+3. Select **Test this subject with a quiz** from that study log. Its subject and topic are carried into Study tools; generate and complete the quiz from the matching uploaded PDF.
+4. Submit the quiz. Expected: success message confirms the quiz score and linked study session were saved together.
+5. Refresh Study log and verify the session is listed. Open Quiz progress and verify the score appears. In the database, the corresponding `quiz_attempts.linked_study_id` should match `study_sessions.id`, and `quiz_attempts.subject` should match the PDF subject.
+6. A quiz started from Study tools without an explicit session link is attached to the latest confirmed study session for the same subject. If you start from Study log with an unsaved form, score submission creates the confirmed session and linked score in one transaction. If score saving fails, neither row should be committed.
+
+## 7. Check Gemini summaries, saved library, and grounded quizzes
+
+1. Open **Study tools** and choose one subject. Select one or more PDFs in that subject only.
+2. Enter a topic that appears in the selected PDF and choose **Generate summary**.
+3. Expected: CogniSync embeds retrieved text chunks, searches the persistent ChromaDB index by semantic similarity, sends the selected passages plus topic focus to Gemini, and displays the generated summary.
+4. Edit the proposed summary title and choose **Save to summary library**. Expected: it appears under **Saved summaries** for that subject. Refresh to confirm it persists; delete it and confirm it disappears.
+5. Generate a quiz from the same topic. Expected: Gemini returns multiple-choice questions grounded in retrieved passages, with an expandable source passage shown for each question.
+6. Try an unrelated topic. Expected: the system reports no relevant source text or generates only questions supported by the selected sources; it should not fall back to general model knowledge.
+
+## 8. Check What-if planner and the model inputs
+
+1. Open **What-if planner**, choose a classified subject, and vary study hour, duration, and subject difficulty.
+2. Before 10 linked quiz attempts exist for that student and subject, expected result is **Not trained** with the remaining sample count. It must not show a fabricated score.
+3. Once 10 eligible, linked quiz attempts exist for that subject, the backend fits a per-student, per-subject Ridge regression model and displays the scenario estimate and time-of-day curve.
+4. Scenario features are study duration, hour, quiz difficulty, sleep hours/quality, personalized readiness when available, recorded academic workload, recorded commute deviation, and the student's previous average score for that subject. Quiz difficulty follows the selected Easy/Medium/Hard value. Optional missing values are median-imputed from that student's eligible training rows. The model target is the observed quiz score; it predicts a next-quiz score, not retention.
+5. The backend refits the model on each prediction request using all eligible linked attempts for the selected subject. It does not wait for a background schedule or silently use another subject's scores.
+6. The fatigue/readiness model uses manual sleep hours and sleep quality as inputs and that student's restedness rating as the training target. It first trains after 10 complete manual check-ins, then refits on each dashboard/model request as new complete check-ins are recorded. Before 10, it reports the number still needed.
+7. Academic workload comes from saved class/exam/deadline events. Commute contribution comes from actual saved commute records. Without those records, the UI says they are unavailable and does not create sensor or route measurements.
+
+## 9. Confirm the endpoint behavior
+
+Use the browser Network panel while completing the flows above. The relevant calls are:
+
+- Authentication: `POST /register`, `POST /login`, `GET /api/me`, `GET /logout`
+- Study and context: `POST /api/study-sessions`, `GET /api/study-sessions`, `GET /api/dashboard-meta`
+- PDF and Gemini RAG: `POST /api/upload-syllabus`, `GET /api/upload-jobs/<job-id>`, `GET /api/syllabuses`, `POST /api/summarize-material`, `POST /api/generate-quiz`
+- Summary library: `GET/POST /api/summaries`, `DELETE /api/summaries/<id>`
+- Quiz record: `POST /api/submit-quiz-score`
+- Subject model: `POST /api/predict-instant`
+
+## Current limitations
+
+- Gemini classification, embedding, summary generation, and question generation require a valid API key and internet access. PDF extraction supports text PDFs; image-only OCR is not implemented. ChromaDB stores vectors and chunk metadata locally so later retrieval does not have to re-extract the PDF.
+- The score and readiness estimates are personalized Ridge regression models with a 10-observation minimum. The minimum reduces meaningless fits but does not guarantee predictive quality; estimates should be treated as experimental until evaluated against more real outcomes.
+- Readiness is a self-report model from manual sleep/restedness entries. Smartwatch/Google Health authorization and ingestion are not connected.
+- Uploaded timetable PDFs are stored but are not parsed into academic events. Add confirmed events in the calendar flow for workload and conflict-aware windows.
+- Commute records are used only when entered and saved; automatic mobile geofence and Google Maps integration are not connected.

@@ -1,102 +1,335 @@
+"""Gemini-backed RAG helpers for CogniSync study material."""
+import json
+import hashlib
 import os
 import re
-import fitz  # PyMuPDF
-from typing import List, Dict, Any
+import threading
+from typing import Any, Callable, Dict, List, Optional
+
+import fitz
+from google import genai
+from google.genai import types
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+_VECTOR_LOCK = threading.RLock()
+_CHROMA_COLLECTION = None
+MAX_PDF_PAGES = 50
+
+
+class GeminiConfigurationError(RuntimeError):
+    pass
+
+
+class GeminiGenerationError(RuntimeError):
+    pass
+
+
+def _client():
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise GeminiConfigurationError("Set GEMINI_API_KEY in the backend environment to use Gemini study tools.")
+    return genai.Client(api_key=key)
+
+
+def _generate_json(prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        with _client() as client:
+            primary = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+            models = [primary]
+            fallback = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+            if fallback and fallback != primary:
+                models.append(fallback)
+            last_error = None
+            for model in models:
+                try:
+                    response = client.models.generate_content(
+                        model=model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema),
+                    )
+                    value = response.parsed
+                    if value is None:
+                        value = json.loads(response.text or "{}")
+                    if hasattr(value, "model_dump"):
+                        value = value.model_dump()
+                    return dict(value)
+                except Exception as exc:
+                    last_error = exc
+            raise last_error
+    except GeminiConfigurationError:
+        raise
+    except Exception as exc:
+        raise GeminiGenerationError(f"Gemini request failed: {exc}") from exc
+
 
 def extract_text_from_pdf(pdf_path: str, max_pages: int = 50) -> str:
-    """Extract clean text from PDF using PyMuPDF (PRD Section 6.6)"""
     if not os.path.exists(pdf_path):
         return ""
-    text_chunks = []
     try:
-        doc = fitz.open(pdf_path)
-        for i in range(min(len(doc), max_pages)):
-            page_text = doc[i].get_text()
-            if page_text.strip():
-                text_chunks.append(page_text)
-        doc.close()
-    except Exception as e:
-        print(f"Error reading PDF {pdf_path}: {e}")
-    return "\n".join(text_chunks)
+        with fitz.open(pdf_path) as doc:
+            return "\n".join(page.get_text("text") for page in doc[:max_pages])
+    except (fitz.FileDataError, OSError, RuntimeError):
+        return ""
 
-def generate_quiz_questions(topic: str, pdf_text: str = "", quantity: int = 5, difficulty: str = "medium") -> List[Dict[str, Any]]:
-    """
-    Generates grounded quiz questions from study content or fallback domain knowledge.
-    Returns format: [{'question': str, 'options': [str], 'answer': str}]
-    """
+
+def extract_pdf_chunks(pdf_path: str, max_pages: int = MAX_PDF_PAGES) -> List[Dict[str, Any]]:
+    """Extract and chunk a PDF while retaining page references for retrieval."""
+    if not os.path.exists(pdf_path):
+        return []
+    chunks: List[Dict[str, Any]] = []
+    try:
+        with fitz.open(pdf_path) as doc:
+            for page_number, page in enumerate(doc[:max_pages], start=1):
+                for piece in chunk_text(page.get_text("text")):
+                    chunks.append({"text": piece, "page_number": page_number, "chunk_index": len(chunks)})
+    except (fitz.FileDataError, OSError, RuntimeError):
+        return []
+    return chunks
+
+
+def _collection():
+    global _CHROMA_COLLECTION
+    if _CHROMA_COLLECTION is not None:
+        return _CHROMA_COLLECTION
+    try:
+        import chromadb
+    except ImportError as exc:
+        raise GeminiGenerationError("ChromaDB is missing. Install the project requirements and restart Flask.") from exc
+    store_path = os.environ.get("COGNISYNC_VECTOR_DIR", os.path.join(os.path.dirname(__file__), "vector_store"))
+    embedding_model = os.environ.get("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001").split("/")[-1]
+    dimensions = int(os.environ.get("GEMINI_EMBEDDING_DIMENSIONS", "3072"))
+    model_slug = re.sub(r"[^a-z0-9_-]", "-", embedding_model.lower())
+    collection_name = f"cognisync-pdf-{model_slug}-{dimensions}"
+    with _VECTOR_LOCK:
+        if _CHROMA_COLLECTION is None:
+            client = chromadb.PersistentClient(path=store_path)
+            _CHROMA_COLLECTION = client.get_or_create_collection(
+                name=collection_name, metadata={"hnsw:space": "cosine", "embedding_model": embedding_model,
+                                                "embedding_dimensions": dimensions})
+    return _CHROMA_COLLECTION
+
+
+def _embed(texts: List[str], task_type: str) -> List[List[float]]:
+    if not texts:
+        return []
+    model = os.environ.get("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+    try:
+        with _client() as client:
+            response = client.models.embed_content(
+                model=model,
+                contents=texts,
+                config=types.EmbedContentConfig(
+                    task_type=task_type,
+                    output_dimensionality=int(os.environ.get("GEMINI_EMBEDDING_DIMENSIONS", "3072")),
+                ),
+            )
+        return [list(item.values) for item in (response.embeddings or [])]
+    except GeminiConfigurationError:
+        raise
+    except Exception as exc:
+        raise GeminiGenerationError(f"Gemini embeddings failed: {exc}") from exc
+
+
+def index_document(user_id: int, filename: str, subject: str, chunks: List[Dict[str, Any]],
+                   progress_callback: Optional[Callable[[int, int], None]] = None) -> int:
+    """Persist text, page metadata, and Gemini embeddings in ChromaDB."""
+    if not chunks:
+        return 0
+    collection = _collection()
+    ids = [hashlib.sha256(f"{user_id}:{filename}:{item['chunk_index']}".encode()).hexdigest() for item in chunks]
+    texts = [str(item["text"]) for item in chunks]
+    embeddings: List[List[float]] = []
+    for start in range(0, len(texts), 64):
+        embeddings.extend(_embed(texts[start:start + 64], "RETRIEVAL_DOCUMENT"))
+        if progress_callback:
+            progress_callback(min(start + 64, len(texts)), len(texts))
+    if len(embeddings) != len(texts):
+        raise GeminiGenerationError("Gemini returned an incomplete embedding batch. The PDF was not indexed.")
+    expected_dimensions = int(os.environ.get("GEMINI_EMBEDDING_DIMENSIONS", "3072"))
+    if any(len(vector) != expected_dimensions for vector in embeddings):
+        raise GeminiGenerationError(
+            f"Gemini returned an embedding with the wrong size; expected {expected_dimensions} dimensions."
+        )
+    metadatas = [{"user_id": str(user_id), "filename": filename, "subject": subject,
+                  "page_number": int(item.get("page_number", 1)), "chunk_index": int(item["chunk_index"])}
+                 for item in chunks]
+    with _VECTOR_LOCK:
+        try:
+            collection.upsert(ids=ids, documents=texts, embeddings=embeddings, metadatas=metadatas)
+        except Exception as exc:
+            raise GeminiGenerationError(
+                "ChromaDB could not store these PDF chunks. Check the embedding model and dimension settings."
+            ) from exc
+    return len(texts)
+
+
+def indexed_chunk_count(user_id: int, filename: str) -> int:
+    collection = _collection()
+    with _VECTOR_LOCK:
+        where = {"$and": [{"user_id": str(user_id)}, {"filename": filename}]}
+        return len(collection.get(where=where, include=["metadatas"])["ids"])
+
+
+def retrieve_indexed_chunks(user_id: int, filenames: List[str], query: str, limit: int = 10) -> List[Dict[str, Any]]:
+    """Retrieve persisted PDF passages semantically from the signed-in user's files."""
+    if not filenames:
+        return []
+    collection = _collection()
+    where = {"$and": [{"user_id": str(user_id)}, {"filename": {"$in": filenames}}]}
+    with _VECTOR_LOCK:
+        total = collection.count()
+        if total == 0:
+            return []
+        available = collection.get(where=where, include=["metadatas"])
+        count = len(available["ids"])
+        if count == 0:
+            return []
+        if not (query or "").strip():
+            results = collection.get(where=where, limit=min(limit, count), include=["documents", "metadatas"])
+            return [{"text": text, "score": 0.0, "chunk": meta["chunk_index"],
+                     "page_number": meta["page_number"], "filename": meta["filename"]}
+                    for text, meta in zip(results["documents"], results["metadatas"])]
+    query_embedding = _embed([query], "RETRIEVAL_QUERY")[0]
+    expected_dimensions = int(os.environ.get("GEMINI_EMBEDDING_DIMENSIONS", "3072"))
+    if len(query_embedding) != expected_dimensions:
+        raise GeminiGenerationError(
+            f"Gemini returned a query embedding with the wrong size; expected {expected_dimensions} dimensions."
+        )
+    with _VECTOR_LOCK:
+        results = collection.query(query_embeddings=[query_embedding], n_results=min(limit, count),
+                                   where=where, include=["documents", "metadatas", "distances"])
+    docs = (results.get("documents") or [[]])[0]
+    metas = (results.get("metadatas") or [[]])[0]
+    distances = (results.get("distances") or [[]])[0]
+    return [{"text": text, "score": round(1.0 - float(distance), 4),
+             "chunk": meta["chunk_index"], "page_number": meta["page_number"], "filename": meta["filename"]}
+            for text, meta, distance in zip(docs, metas, distances)]
+
+
+def delete_indexed_document(user_id: int, filename: str) -> None:
+    collection = _collection()
+    with _VECTOR_LOCK:
+        collection.delete(where={"$and": [{"user_id": str(user_id)}, {"filename": filename}]})
+
+
+def chunk_text(text: str, max_chars: int = 1400, overlap: int = 180) -> List[str]:
+    clean = re.sub(r"\s+", " ", text).strip()
+    chunks = []
+    start = 0
+    while start < len(clean):
+        end = min(len(clean), start + max_chars)
+        if end < len(clean):
+            boundary = clean.rfind(". ", start + max_chars // 2, end)
+            if boundary > start:
+                end = boundary + 1
+        piece = clean[start:end].strip()
+        if piece:
+            chunks.append(piece)
+        if end >= len(clean):
+            break
+        start = max(start + 1, end - overlap)
+    return chunks
+
+
+def retrieve_chunks(text: str, query: str, limit: int = 8) -> List[Dict[str, Any]]:
+    chunks = chunk_text(text)
+    if not chunks:
+        return []
+    if not (query or "").strip():
+        return [{"text": chunk, "score": 0.0, "chunk": i} for i, chunk in enumerate(chunks[:limit])]
+    try:
+        matrix = TfidfVectorizer(stop_words="english", ngram_range=(1, 2)).fit_transform(chunks + [query or "key concepts"])
+        scores = cosine_similarity(matrix[-1], matrix[:-1]).ravel()
+    except ValueError:
+        return []
+    ranked = sorted(enumerate(scores), key=lambda pair: pair[1], reverse=True)
+    selected = [(i, s) for i, s in ranked[:limit] if s > 0]
+    return [{"text": chunks[i], "score": round(float(score), 4), "chunk": i} for i, score in selected]
+
+
+SUBJECT_SCHEMA = {
+    "type": "OBJECT", "required": ["subject", "confidence"], "properties": {
+        "subject": {"type": "STRING"}, "confidence": {"type": "NUMBER"}
+    }
+}
+SUMMARY_SCHEMA = {
+    "type": "OBJECT", "required": ["title", "summary"], "properties": {
+        "title": {"type": "STRING"}, "summary": {"type": "STRING"}
+    }
+}
+QUIZ_SCHEMA = {
+    "type": "OBJECT", "required": ["questions"], "properties": {
+        "questions": {"type": "ARRAY", "items": {"type": "OBJECT", "required": [
+            "question", "options", "answer", "explanation", "source_index"
+        ], "properties": {
+            "question": {"type": "STRING"},
+            "options": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "answer": {"type": "STRING"},
+            "explanation": {"type": "STRING"},
+            "source_index": {"type": "INTEGER"}
+        }}}
+    }
+}
+
+
+def classify_document(text: str) -> Dict[str, Any]:
+    sample = text[:16000]
+    result = _generate_json(
+        "Classify the academic subject represented by this course material. Return a concise subject label "
+        "such as Biology, Mathematics, or Computer Science; do not return a chapter title.\n\nMATERIAL:\n" + sample,
+        SUBJECT_SCHEMA,
+    )
+    subject = re.sub(r"\s+", " ", str(result.get("subject", "")).strip())[:80]
+    if not subject:
+        raise GeminiGenerationError("Gemini did not return a subject label.")
+    return {"subject": subject, "confidence": float(result.get("confidence", 0))}
+
+
+def summarize_text(text: str, topic: str = "", retrieved_passages: List[Dict[str, Any]] = None) -> Dict[str, Any]:
+    passages = retrieved_passages if retrieved_passages is not None else retrieve_chunks(text, topic, limit=10)
+    if not passages:
+        raise ValueError("No relevant text could be retrieved from the selected PDFs.")
+    context = "\n\n".join(f"[Passage {i}; page {p.get('page_number', 'n/a')}] {p['text']}" for i, p in enumerate(passages))
+    result = _generate_json(
+        "Write a concise, accurate study summary using only the supplied retrieved passages. "
+        "Do not add facts that are not supported by them. The title should name the central topic. "
+        f"Focus: {topic or 'main concepts'}\n\nRETRIEVED PASSAGES:\n{context}", SUMMARY_SCHEMA,
+    )
+    summary = str(result.get("summary", "")).strip()
+    if not summary:
+        raise GeminiGenerationError("Gemini returned an empty summary.")
+    return {"title": str(result.get("title") or topic or "Study summary").strip(), "summary": summary,
+            "sources": passages, "subject": ""}
+
+
+def generate_quiz_questions(topic: str, pdf_text: str = "", quantity: int = 5, difficulty: str = "medium",
+                            retrieved_passages: List[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    query = "key concepts definitions and important facts" if topic.strip().lower() in {"all", "all topics", "everything"} else topic
+    passages = retrieved_passages if retrieved_passages is not None else retrieve_chunks(pdf_text, query, limit=max(8, min(18, quantity * 2)))
+    if not passages:
+        return []
+    context = "\n\n".join(f"[{i}; page {p.get('page_number', 'n/a')}] {p['text']}" for i, p in enumerate(passages))
+    prompt = (
+        "Create multiple-choice questions for a student's uploaded course material. Use ONLY the context below. "
+        "Do not invent facts. Each item must have four distinct options, exactly one correct answer, a brief explanation, "
+        "and source_index pointing to the passage that supports the answer. Avoid questions whose answer is not explicit. "
+        f"Topic focus: {topic}. Difficulty: {difficulty}. Number of questions: {quantity}.\n\nPASSAGES:\n{context}"
+    )
+    result = _generate_json(prompt, QUIZ_SCHEMA)
     questions = []
-    
-    # 1. Search relevant sentences in pdf_text if available
-    sentences = []
-    if pdf_text:
-        raw_sents = re.split(r'(?<=[.!?])\s+', pdf_text)
-        # Filter sentences relevant to topic
-        topic_words = topic.lower().split()
-        for s in raw_sents:
-            s_clean = s.strip()
-            if len(s_clean) > 40 and any(w in s_clean.lower() for w in topic_words if len(w) > 3):
-                sentences.append(s_clean)
-
-    # 2. Template questions based on content or topic
-    base_templates = [
-        {
-            "q": f"What is a primary principle of {topic}?",
-            "ans": f"Optimizing cognitive load and structured systematic recall in {topic}.",
-            "distractors": [
-                f"Ignoring foundational parameters of {topic}.",
-                f"Static memorization without conceptual grounding.",
-                f"Applying random uncalibrated heuristics."
-            ]
-        },
-        {
-            "q": f"How does contextual study timing impact learning efficiency in {topic}?",
-            "ans": "It aligns high cognitive focus with biological circadian peaks for better retention.",
-            "distractors": [
-                "It has zero measured correlation with retention scores.",
-                "It strictly mandates late-night continuous cramming.",
-                "It prevents memory consolidation over long intervals."
-            ]
-        },
-        {
-            "q": f"In the study of {topic}, which factor has the highest weight in consolidated retention?",
-            "ans": "Spaced active recall combined with restorative sleep cycles.",
-            "distractors": [
-                "Passive re-reading of source text only.",
-                "Continuous non-stop study sessions without rest.",
-                "Skipping practice questions and assessment evaluations."
-            ]
-        },
-        {
-            "q": f"When evaluating predictive indicators in {topic}, what does high uncertainty signify?",
-            "ans": "High divergence among model estimators due to sparse observational history.",
-            "distractors": [
-                "A guarantee of 100% quiz score failure.",
-                "That the model has achieved complete personal convergence.",
-                "That the student requires immediate clinical intervention."
-            ]
-        },
-        {
-            "q": f"Which strategy best improves delayed retention over a 7-day interval for {topic}?",
-            "ans": "Active retrieval practice within the 24-48 hour window following initial study.",
-            "distractors": [
-                "Reviewing the material only 10 minutes before the delayed test.",
-                "Eliminating study sessions completely after the first day.",
-                "Changing subjects continuously without structured review."
-            ]
-        }
-    ]
-
-    for i in range(min(quantity, len(base_templates))):
-        tmpl = base_templates[i]
-        options = [tmpl["ans"]] + tmpl["distractors"]
-        # Deterministic rotation so correct answer isn't always option A
-        shift = (i * 2) % len(options)
-        shuffled = options[shift:] + options[:shift]
-        questions.append({
-            "question": tmpl["q"],
-            "options": shuffled,
-            "answer": tmpl["ans"]
-        })
-
+    for item in result.get("questions", [])[:quantity]:
+        options = [str(x).strip() for x in item.get("options", [])]
+        answer = str(item.get("answer", "")).strip()
+        try:
+            source_index = int(item.get("source_index", -1))
+        except (TypeError, ValueError):
+            continue
+        if (len(options) != 4 or len(set(options)) != 4 or answer not in options
+                or not 0 <= source_index < len(passages)):
+            continue
+        questions.append({"question": str(item.get("question", "")).strip(), "options": options,
+                          "answer": answer, "explanation": str(item.get("explanation", "")).strip(),
+                          "source": passages[source_index]["text"],
+                          "source_page": passages[source_index].get("page_number")})
     return questions
-

@@ -1,22 +1,26 @@
 import os
 import json
 import sqlite3
+import threading
+import uuid
 from datetime import datetime, timedelta
 from werkzeug.utils import secure_filename
 from flask import Flask, jsonify, request, session
 from flask_cors import CORS
+from dotenv import load_dotenv
 
 from db import init_db, get_db, hash_password, check_password
-from models import (
-    estimate_fatigue, 
-    calculate_workload_metrics, 
-    recommend_study_windows, 
-    predict_retention_context_aware
+from models import estimate_fatigue, calculate_workload_metrics, recommend_study_windows, predict_subject_score
+from rag_engine import (
+    extract_text_from_pdf, extract_pdf_chunks, generate_quiz_questions, summarize_text, classify_document,
+    index_document, indexed_chunk_count, retrieve_indexed_chunks, delete_indexed_document,
+    GeminiConfigurationError, GeminiGenerationError,
 )
-from rag_engine import extract_text_from_pdf, generate_quiz_questions
+
+load_dotenv()
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = 'cognisync-prd-v1.2-secure-key'
+app.config['SECRET_KEY'] = os.environ.get('COGNISYNC_SECRET_KEY', 'local-development-key-change-before-deployment')
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = False
@@ -28,6 +32,9 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_DIR
 CORS(app, supports_credentials=True, origins=["http://localhost:3000", "http://127.0.0.1:3000"])
 
 init_db()
+upload_jobs = {}
+upload_jobs_lock = threading.Lock()
+upload_subject_events = {}
 
 def get_current_user():
     user_id = session.get('user_id')
@@ -37,6 +44,152 @@ def get_current_user():
     user = conn.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()
     conn.close()
     return user
+
+
+def syllabus_path(stored_path):
+    normalized = str(stored_path or '').replace('\\', '/')
+    root = os.path.abspath(app.config['UPLOAD_FOLDER'])
+    path = os.path.abspath(os.path.join(root, *normalized.split('/')))
+    if os.path.commonpath([path, root]) != root:
+        raise ValueError('Invalid stored document path')
+    return path
+
+
+def parse_study_session(data):
+    subject = str(data.get('subject') or '').strip()[:100]
+    topic = str(data.get('topic') or '').strip()[:160]
+    if not subject:
+        raise ValueError('Subject is required to log a study session.')
+    try:
+        duration = float(data.get('duration_min'))
+        if not 1 <= duration <= 600:
+            raise ValueError()
+        def optional_number(name, low, high, integer=False):
+            raw = data.get(name)
+            if raw in (None, ''):
+                return None
+            val = float(raw)
+            if not low <= val <= high:
+                raise ValueError()
+            return int(val) if integer else val
+        sleep_hours = optional_number('sleep_hours', 0, 18)
+        sleep_quality = optional_number('sleep_quality', 1, 5, True)
+        rested_rating = optional_number('rested_rating', 1, 5, True)
+        subject_difficulty = optional_number('subject_difficulty', 1, 5)
+    except (TypeError, ValueError):
+        raise ValueError('Check duration (1–600 min), sleep (0–18 h), and 1–5 ratings.')
+    return {'subject': subject, 'topic': topic, 'duration_min': duration, 'sleep_hours': sleep_hours,
+            'sleep_quality': sleep_quality, 'rested_rating': rested_rating,
+            'subject_difficulty': subject_difficulty}
+
+
+def insert_study_session(conn, user_id, values):
+    cur = conn.execute('''
+        INSERT INTO study_sessions (user_id, subject, topic, start_time, duration_min, is_confirmed, source,
+                                    sleep_hours, sleep_quality, rested_rating, subject_difficulty)
+        VALUES (?, ?, ?, datetime('now'), ?, 1, 'student_confirmed', ?, ?, ?, ?)
+    ''', (user_id, values['subject'], values['topic'], values['duration_min'], values['sleep_hours'],
+          values['sleep_quality'], values['rested_rating'], values['subject_difficulty']))
+    return cur.lastrowid
+
+
+def quiz_difficulty_level(value):
+    """Map the chosen quiz difficulty onto the score model's 1–5 feature."""
+    return {'easy': 1.0, 'medium': 3.0, 'hard': 5.0}.get(str(value or '').lower(), 3.0)
+
+
+def update_upload_job(job_id, **changes):
+    with upload_jobs_lock:
+        upload_jobs.setdefault(job_id, {}).update(changes)
+
+
+def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
+    stored_filename = None
+    indexed = False
+    record_created = False
+    try:
+        update_upload_job(job_id, stage='Extracting PDF text', progress=0.12)
+        chunks = extract_pdf_chunks(temp_path)
+        if not chunks:
+            raise ValueError('This PDF has no extractable text. Scanned PDFs are not supported yet.')
+        extracted_text = '\n'.join(item['text'] for item in chunks)
+
+        update_upload_job(job_id, stage='Classifying subject with Gemini', progress=0.32)
+        classification = classify_document(extracted_text)
+        subject_event = upload_subject_events[job_id]
+        update_upload_job(job_id, status='awaiting_subject', stage='Confirm the subject folder', progress=0.38,
+                          suggested_subject=classification['subject'], subject_confidence=classification.get('confidence'))
+        if not subject_event.wait(timeout=1800):
+            raise TimeoutError('Subject confirmation timed out. Upload the PDF again to continue.')
+        with upload_jobs_lock:
+            decision = upload_jobs[job_id].get('subject_decision')
+        if decision == 'cancel':
+            update_upload_job(job_id, status='cancelled', stage='Upload cancelled', progress=1.0)
+            return
+        subject = str(decision or '').strip()[:100]
+        if not subject:
+            raise ValueError('Enter a subject name to continue.')
+        subject_slug = secure_filename(subject.lower().replace(' ', '-')) or 'unclassified'
+        relative_dir = os.path.join(str(user_id), subject_slug)
+        subject_dir = os.path.join(app.config['UPLOAD_FOLDER'], relative_dir)
+        os.makedirs(subject_dir, exist_ok=True)
+        stored_filename = os.path.join(relative_dir, f"{job_id}_{clean_name}").replace('\\', '/')
+        save_path = syllabus_path(stored_filename)
+        os.replace(temp_path, save_path)
+
+        conn = get_db()
+        try:
+            conn.execute(
+                'INSERT INTO syllabuses (user_id, filename, display_name, category, subject, subject_slug) VALUES (?, ?, ?, ?, ?, ?)',
+                (user_id, stored_filename, display_name, 'study_pdf', subject, subject_slug)
+            )
+            conn.commit()
+            record_created = True
+        finally:
+            conn.close()
+
+        update_upload_job(job_id, stage=f'Saved in {subject}; indexing {len(chunks)} chunks', progress=0.58,
+                          subject=subject, chunk_count=len(chunks))
+        def report_embedding_progress(done, total):
+            update_upload_job(job_id, stage=f'Indexing PDF chunks ({done}/{total})',
+                              progress=0.58 + (0.34 * done / max(1, total)))
+
+        indexed_chunks = index_document(user_id, stored_filename, subject, chunks,
+                                        progress_callback=report_embedding_progress)
+        indexed = True
+
+        update_upload_job(job_id, status='completed', stage='Ready in subject folder', progress=1.0,
+                          filename=stored_filename, subject=subject, chunk_count=indexed_chunks)
+    except Exception as exc:
+        if indexed and stored_filename:
+            try:
+                delete_indexed_document(user_id, stored_filename)
+            except Exception:
+                pass
+        if stored_filename and not record_created:
+            try:
+                os.remove(syllabus_path(stored_filename))
+            except OSError:
+                pass
+        update_upload_job(job_id, status='failed', stage='Upload failed', error=str(exc), progress=1.0)
+    finally:
+        upload_subject_events.pop(job_id, None)
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+
+
+def get_indexed_passages(user_id, rows, query, limit):
+    """Backfill legacy uploaded PDFs once, then retrieve their persisted vectors."""
+    filenames = [row['filename'] for row in rows]
+    for row in rows:
+        if indexed_chunk_count(user_id, row['filename']) == 0:
+            chunks = extract_pdf_chunks(syllabus_path(row['filename']))
+            if chunks:
+                index_document(user_id, row['filename'], row['subject'] or 'Subject pending', chunks)
+    return retrieve_indexed_chunks(user_id, filenames, query, limit=limit)
 
 # ── Auth Endpoints ─────────────────────────────────────────────────
 @app.route('/register', methods=['POST'])
@@ -62,27 +215,9 @@ def register():
     cur = conn.cursor()
     cur.execute('''
         INSERT INTO users (student_id, password_hash, home_location, college_location, commute_tracking_opt_in) 
-        VALUES (?, ?, 'Home', 'College Campus', 1)
+        VALUES (?, ?, NULL, NULL, 0)
     ''', (student_id, hashed))
     new_user_id = cur.lastrowid
-
-    # Seed baseline academic timetable and commute comparison per PRD
-    cur.execute('''
-        INSERT INTO academic_events (user_id, title, subject, event_type, day_of_week, start_time, end_time)
-        VALUES (?, 'Operating Systems Lecture', 'CS301', 'class', 1, '10:00', '12:00'),
-               (?, 'Machine Learning Lab', 'CS305', 'class', 1, '14:00', '16:00'),
-               (?, 'Mid-Semester Examination', 'CS301', 'exam', NULL, '09:30', '12:30')
-    ''', (new_user_id, new_user_id, new_user_id))
-
-    cur.execute('''
-        INSERT INTO commute_records (user_id, trip_date, direction, expected_duration_min, actual_duration_min, deviation_min)
-        VALUES (?, '2026-11-12', 'home_to_college', 35.0, 42.0, 7.0)
-    ''', (new_user_id,))
-
-    cur.execute('''
-        INSERT INTO health_records (user_id, record_date, sleep_duration_min, sleep_efficiency_pct, total_steps, active_minutes, resting_hr_bpm, hr_mean_bpm)
-        VALUES (?, '2026-11-12', 465.0, 89.0, 7420.0, 135.0, 62.0, 71.0)
-    ''', (new_user_id,))
 
     conn.commit()
     conn.close()
@@ -120,7 +255,7 @@ def logout():
 def me():
     user = get_current_user()
     if not user:
-        return jsonify({'authenticated': False}), 401
+        return jsonify({'authenticated': False})
     return jsonify({
         'authenticated': True,
         'student_id': user['student_id'],
@@ -148,31 +283,18 @@ def dashboard_meta():
         'SELECT * FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1',
         (user['id'],)
     ).fetchone()
-    commute_dict = dict(commute) if commute else {
-        'expected_duration_min': 35.0,
-        'actual_duration_min': 38.0,
-        'deviation_min': 3.0,
-        'direction': 'home_to_college'
-    }
+    commute_dict = dict(commute) if commute else {}
 
-    # 3. Fetch latest health / wearable record
-    health = conn.execute(
-        'SELECT * FROM health_records WHERE user_id = ? ORDER BY id DESC LIMIT 1',
+    # Personal readiness is fit only from the student's real manual sleep/restedness records.
+    readiness_history = [dict(r) for r in conn.execute(
+        'SELECT sleep_hours, sleep_quality, rested_rating FROM study_sessions WHERE user_id = ? ORDER BY id DESC',
         (user['id'],)
-    ).fetchone()
-    health_dict = dict(health) if health else {
-        'sleep_duration_min': 460.0,
-        'sleep_efficiency_pct': 88.0,
-        'total_steps': 6800.0,
-        'resting_hr_bpm': 64.0
-    }
-
-    # 4. Run trained Random Forest fatigue model (PRD Section 6.10)
-    fatigue_status = estimate_fatigue(health_dict)
+    ).fetchall()]
+    fatigue_status = estimate_fatigue(readiness_history)
 
     # 5. Study Time Recommendation Engine (PRD Section 6.11)
     recommended_windows = recommend_study_windows(events_list, fatigue_status, commute_dict)
-    best_time = recommended_windows[0]['start_time'] if recommended_windows else "10:00"
+    best_time = recommended_windows[0]['start_time'] if recommended_windows else None
 
     # 6. Count study sessions & progress
     sessions = conn.execute('SELECT * FROM study_sessions WHERE user_id = ?', (user['id'],)).fetchall()
@@ -186,7 +308,6 @@ def dashboard_meta():
         'best_time': best_time,
         'log_count': session_count,
         'progress_percentage': progress_percentage,
-        'shap_path': '',
         'fatigue_status': fatigue_status,
         'workload_metrics': workload,
         'commute_status': commute_dict,
@@ -201,20 +322,17 @@ def dashboard_stats():
 
     conn = get_db()
     quizzes = conn.execute(
-        'SELECT id, score, topic, created_at FROM quiz_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 7',
+        'SELECT id, score, topic, subject, created_at FROM quiz_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 7',
         (user['id'],)
     ).fetchall()
     conn.close()
 
     quizzes = list(reversed(quizzes))
     if not quizzes:
-        return jsonify({
-            'labels': ['Baseline Readiness'],
-            'scores': [78.0]
-        })
+        return jsonify({'labels': [], 'scores': []})
 
     return jsonify({
-        'labels': [f"{q['topic'][:10]}..." if len(q['topic']) > 10 else q['topic'] for q in quizzes],
+        'labels': [f"{q['subject'] or 'Unclassified'} · {q['topic']}" for q in quizzes],
         'scores': [round(float(q['score']), 1) for q in quizzes]
     })
 
@@ -278,20 +396,13 @@ def upload_schedule():
         (user['id'], stored_name, file.filename, category)
     )
 
-    # Automatically extract parsed sample academic slots if text is found
-    conn.execute('''
-        INSERT INTO academic_events (user_id, title, subject, event_type, day_of_week, start_time, end_time, source_doc)
-        VALUES (?, 'Extracted Lecture Slot', 'Engineering', 'class', 2, '09:00', '11:00', ?),
-               (?, 'Project Milestone Deadline', 'Core', 'deadline', NULL, '17:00', '18:00', ?)
-    ''', (user['id'], clean_name, user['id'], clean_name))
-
     conn.commit()
     conn.close()
 
     return jsonify({
         'success': True, 
         'filename': stored_name, 
-        'message': f'{category.capitalize()} processed and schedule slots synchronized.'
+        'message': f'{category.capitalize()} PDF saved. Review and add confirmed timetable events to use them in recommendations.'
     })
 
 # ── Commute Tracking (PRD Section 6.5) ─────────────────────────────
@@ -305,8 +416,14 @@ def commute_api():
     if request.method == 'POST':
         data = request.json or {}
         direction = data.get('direction', 'home_to_college')
-        expected = float(data.get('expected_duration_min', 35.0))
-        actual = float(data.get('actual_duration_min', 40.0))
+        try:
+            expected = float(data.get('expected_duration_min'))
+            actual = float(data.get('actual_duration_min'))
+            if expected <= 0 or actual <= 0:
+                raise ValueError()
+        except (TypeError, ValueError):
+            conn.close()
+            return jsonify({'error': 'Enter the actual expected and observed commute durations in minutes.'}), 400
         deviation = round(actual - expected, 1)
 
         conn.execute('''
@@ -331,17 +448,16 @@ def study_sessions_api():
     conn = get_db()
     if request.method == 'POST':
         data = request.form if request.form else (request.json or {})
-        subject = data.get('subject', 'General')
-        topic = data.get('topic', 'Overview')
-        duration_min = float(data.get('duration_min', 60.0))
-        
-        conn.execute('''
-            INSERT INTO study_sessions (user_id, subject, topic, start_time, duration_min, is_confirmed, source)
-            VALUES (?, ?, ?, datetime('now'), ?, 1, 'student_confirmed')
-        ''', (user['id'], subject, topic, duration_min))
-        conn.commit()
-        conn.close()
-        return jsonify({'success': True, 'message': 'Study session logged'})
+        try:
+            values = parse_study_session(data)
+            session_id = insert_study_session(conn, user['id'], values)
+            conn.commit()
+            return jsonify({'success': True, 'session_id': session_id, 'message': 'Study session logged'})
+        except ValueError as exc:
+            conn.rollback()
+            return jsonify({'error': str(exc)}), 400
+        finally:
+            conn.close()
 
     sessions = conn.execute('SELECT * FROM study_sessions WHERE user_id = ? ORDER BY id DESC LIMIT 15', (user['id'],)).fetchall()
     conn.close()
@@ -351,63 +467,51 @@ def study_sessions_api():
 @app.route('/api/predict-instant', methods=['POST'])
 def predict_instant():
     user = get_current_user()
-    user_id = user['id'] if user else None
-
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
     data = request.json or {}
-    study_duration = float(data.get('study_duration', 2.0))
-    study_hour = int(data.get('study_hour', 10))
-    subject_difficulty = float(data.get('subject_difficulty', 3.0))
-
-    # Real contextual data:
+    subject = str(data.get('subject') or '').strip()
+    if not subject:
+        return jsonify({'error': 'Choose a subject for its personalized score model.'}), 400
     conn = get_db()
-    health = conn.execute('SELECT * FROM health_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user_id,)).fetchone() if user_id else None
-    events = conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user_id,)).fetchall() if user_id else []
-    commute = conn.execute('SELECT * FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user_id,)).fetchone() if user_id else None
+    attempts = [dict(r) for r in conn.execute(
+        'SELECT score, feature_snapshot FROM quiz_attempts WHERE user_id = ? AND subject = ? AND linked_study_id IS NOT NULL ORDER BY id',
+        (user['id'], subject)
+    ).fetchall()]
+    latest_session = conn.execute('''
+        SELECT * FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1
+    ''', (user['id'], subject)).fetchone()
+    readiness_history = [dict(r) for r in conn.execute(
+        'SELECT sleep_hours, sleep_quality, rested_rating FROM study_sessions WHERE user_id = ? ORDER BY id DESC',
+        (user['id'],)
+    ).fetchall()]
+    events = [dict(e) for e in conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()]
+    commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
     conn.close()
-
-    health_dict = dict(health) if health else {'sleep_duration_min': 450.0, 'total_steps': 6500.0}
-    fatigue_info = estimate_fatigue(health_dict)
-    workload_info = calculate_workload_metrics([dict(e) for e in events])
-    commute_info = dict(commute) if commute else {'deviation_min': 4.0}
-
-    # Main context-aware prediction
-    pred_res = predict_retention_context_aware(
-        study_duration_hrs=study_duration,
-        study_hour=study_hour,
-        fatigue_info=fatigue_info,
-        workload_info=workload_info,
-        commute_info=commute_info,
-        subject_difficulty=subject_difficulty
-    )
-
-    # Sweep study hours (08:00 to 22:00) to show optimal hour of day
-    sweep_labels = []
-    sweep_scores = []
-    for h in range(8, 23):
-        h_res = predict_retention_context_aware(
-            study_duration_hrs=study_duration,
-            study_hour=h,
-            fatigue_info=fatigue_info,
-            workload_info=workload_info,
-            commute_info=commute_info,
-            subject_difficulty=subject_difficulty
-        )
-        sweep_labels.append(f"{h:02d}:00")
-        sweep_scores.append(h_res['ensemble'])
-
+    if not latest_session:
+        return jsonify({'status': 'insufficient_data', 'score': None, 'training_samples': len(attempts),
+                        'minimum_samples': 10, 'message': 'Log a study session for this subject before running a scenario.'})
+    scenario = json.loads(data.get('feature_snapshot') or '{}') if isinstance(data.get('feature_snapshot'), str) else (data.get('feature_snapshot') or {})
+    duration = data.get('study_duration', latest_session['duration_min'] / 60)
+    difficulty_value = data.get('subject_difficulty', latest_session['subject_difficulty'])
+    if difficulty_value is None:
+        return jsonify({'status': 'insufficient_data', 'score': None, 'training_samples': len(attempts),
+                        'minimum_samples': 10, 'message': 'Add a subject difficulty rating to a study session before predicting.'})
+    scenario.update({'study_duration_hrs': float(duration),
+                     'study_hour': int(data.get('study_hour', datetime.now().hour)),
+                     'subject_difficulty': float(difficulty_value)})
+    scenario.setdefault('sleep_hours', latest_session['sleep_hours'])
+    scenario.setdefault('sleep_quality', latest_session['sleep_quality'])
+    scenario.setdefault('readiness_score', estimate_fatigue(readiness_history)['readiness_score'])
+    scenario.setdefault('workload_score', calculate_workload_metrics(events)['workload_score'])
+    scenario.setdefault('commute_deviation', commute['deviation_min'] if commute else None)
+    previous_scores = [float(a['score']) for a in attempts]
+    scenario.setdefault('prior_subject_score', sum(previous_scores) / len(previous_scores) if previous_scores else None)
+    result = predict_subject_score(attempts, scenario)
     return jsonify({
-        'predicted_retention': pred_res['ensemble'],
-        'model_breakdown': {
-            'rf': pred_res['rf'],
-            'xgb': pred_res['xgb'],
-            'svr': pred_res['svr'],
-            'ensemble': pred_res['ensemble'],
-            'uncertainty': pred_res['uncertainty']
-        },
-        'fatigue_status': fatigue_info,
-        'workload_score': workload_info['workload_score'],
-        'sweep_labels': sweep_labels,
-        'sweep_scores': sweep_scores
+        **result, 'subject': subject, 'scenario': scenario,
+        'model': 'Per-student, per-subject Ridge regression',
+        'retrain_policy': 'Refit automatically on each request from all linked quiz attempts for this subject.'
     })
 
 # ── Syllabus & PDF Management (PRD Section 6.6) ────────────────────
@@ -425,24 +529,58 @@ def upload_syllabus():
         return jsonify({'error': 'Only PDF files are supported'}), 400
 
     clean_name = secure_filename(file.filename)
-    stored_filename = f"{user['student_id']}_{clean_name}"
-    save_path = os.path.join(app.config['UPLOAD_FOLDER'], stored_filename)
-    file.save(save_path)
+    job_id = uuid.uuid4().hex
+    staging_dir = os.path.join(app.config['UPLOAD_FOLDER'], '.staging')
+    os.makedirs(staging_dir, exist_ok=True)
+    temp_path = os.path.join(staging_dir, f'{job_id}.pdf')
+    file.save(temp_path)
+    with upload_jobs_lock:
+        upload_jobs[job_id] = {'user_id': user['id'], 'status': 'processing',
+                               'stage': 'Preparing PDF', 'progress': 0.04,
+                               'display_name': file.filename}
+        upload_subject_events[job_id] = threading.Event()
+    threading.Thread(target=process_study_pdf,
+                     args=(job_id, user['id'], temp_path, file.filename, clean_name), daemon=True).start()
+    return jsonify({'success': True, 'job_id': job_id, 'status': 'processing',
+                    'stage': 'Preparing PDF', 'message': 'PDF received. Subject classification and indexing are running.'}), 202
 
-    conn = get_db()
-    conn.execute(
-        'INSERT INTO syllabuses (user_id, filename, display_name, category) VALUES (?, ?, ?, ?)',
-        (user['id'], stored_filename, file.filename, 'study_pdf')
-    )
-    conn.commit()
-    conn.close()
 
-    return jsonify({
-        'success': True,
-        'filename': stored_filename,
-        'display_name': file.filename,
-        'message': 'Study material indexed successfully'
-    })
+@app.route('/api/upload-jobs/<job_id>', methods=['GET'])
+def get_upload_job(job_id):
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    with upload_jobs_lock:
+        job = upload_jobs.get(job_id)
+        if not job or job.get('user_id') != user['id']:
+            return jsonify({'error': 'Upload job not found'}), 404
+        snapshot = {key: value for key, value in job.items() if key != 'user_id'}
+    return jsonify(snapshot)
+
+
+@app.route('/api/upload-jobs/<job_id>/subject', methods=['POST'])
+def confirm_upload_subject(job_id):
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    data = request.json or {}
+    action = data.get('action', 'confirm')
+    subject = str(data.get('subject') or '').strip()[:100]
+    with upload_jobs_lock:
+        job = upload_jobs.get(job_id)
+        if not job or job.get('user_id') != user['id']:
+            return jsonify({'error': 'Upload job not found'}), 404
+        if job.get('status') != 'awaiting_subject':
+            return jsonify({'error': 'This upload is not waiting for subject confirmation.'}), 409
+        if action not in ('confirm', 'cancel'):
+            return jsonify({'error': 'Choose confirm or cancel.'}), 400
+        if action == 'confirm' and not subject:
+            return jsonify({'error': 'Subject name is required.'}), 400
+        job['subject_decision'] = subject if action == 'confirm' else 'cancel'
+        event = upload_subject_events.get(job_id)
+        if event:
+            event.set()
+    return jsonify({'success': True, 'action': action, 'subject': subject})
 
 @app.route('/api/syllabuses', methods=['GET'])
 def list_syllabuses():
@@ -452,13 +590,15 @@ def list_syllabuses():
 
     conn = get_db()
     items = conn.execute(
-        'SELECT filename, display_name, category FROM syllabuses WHERE user_id = ? ORDER BY id DESC',
-        (user['id'],)
+        'SELECT filename, display_name, category, subject, subject_slug FROM syllabuses WHERE user_id = ? AND category = ? ORDER BY subject, id DESC',
+        (user['id'], 'study_pdf')
     ).fetchall()
     conn.close()
 
     return jsonify({
-        'syllabuses': [{'filename': i['filename'], 'display_name': i['display_name'], 'category': i['category']} for i in items]
+        'syllabuses': [{'filename': i['filename'], 'display_name': i['display_name'], 'category': i['category'],
+                        'subject': i['subject'], 'subject_slug': i['subject_slug'],
+                        'folder': f"{user['id']}/{i['subject_slug']}" if i['subject_slug'] else None} for i in items]
     })
 
 @app.route('/api/delete-single-syllabus', methods=['POST'])
@@ -470,18 +610,35 @@ def delete_single_syllabus():
     data = request.json or {}
     filename = data.get('filename')
     conn = get_db()
+    owned = conn.execute('SELECT filename, category FROM syllabuses WHERE user_id = ? AND filename = ?',
+                         (user['id'], filename)).fetchone()
+    if not owned:
+        conn.close()
+        return jsonify({'error': 'Study material not found'}), 404
+    file_path = syllabus_path(owned['filename'])
+    if os.path.exists(file_path):
+        try:
+            os.remove(file_path)
+        except OSError as exc:
+            conn.close()
+            app.logger.warning('Could not remove uploaded PDF %s: %s', owned['filename'], exc)
+            return jsonify({'error': 'The PDF could not be removed from disk. Close it if it is open, then try again.'}), 409
+
+    index_warning = None
+    if owned['category'] == 'study_pdf':
+        try:
+            delete_indexed_document(user['id'], owned['filename'])
+        except Exception as exc:
+            index_warning = str(exc)
+            app.logger.exception('Could not remove Chroma chunks for %s', owned['filename'])
+
     conn.execute('DELETE FROM syllabuses WHERE user_id = ? AND filename = ?', (user['id'], filename))
     conn.commit()
     conn.close()
 
-    file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    if os.path.exists(file_path):
-        try:
-            os.remove(file_path)
-        except Exception:
-            pass
+    message = 'PDF and its indexed chunks were removed.' if index_warning is None else 'PDF removed. Vector cleanup could not be confirmed; see the backend log.'
 
-    return jsonify({'success': True, 'message': 'File removed'})
+    return jsonify({'success': True, 'message': message, 'index_cleanup_warning': bool(index_warning)})
 
 @app.route('/api/delete-syllabus', methods=['POST'])
 def delete_all_syllabuses():
@@ -490,13 +647,15 @@ def delete_all_syllabuses():
         return jsonify({'error': 'Unauthorized'}), 401
 
     conn = get_db()
-    items = conn.execute('SELECT filename FROM syllabuses WHERE user_id = ?', (user['id'],)).fetchall()
+    items = conn.execute('SELECT filename, category FROM syllabuses WHERE user_id = ?', (user['id'],)).fetchall()
     conn.execute('DELETE FROM syllabuses WHERE user_id = ?', (user['id'],))
     conn.commit()
     conn.close()
 
     for item in items:
-        p = os.path.join(app.config['UPLOAD_FOLDER'], item['filename'])
+        if item['category'] == 'study_pdf':
+            delete_indexed_document(user['id'], item['filename'])
+        p = syllabus_path(item['filename'])
         if os.path.exists(p):
             try:
                 os.remove(p)
@@ -514,21 +673,117 @@ def generate_quiz():
 
     data = request.json or {}
     topic = data.get('topic')
+    subject = str(data.get('subject') or '').strip()
     if not topic:
         return jsonify({'error': 'Topic is required'}), 400
+    if not subject:
+        return jsonify({'error': 'Choose a subject before generating a quiz'}), 400
 
-    quantity = int(data.get('quantity', 5))
+    try:
+        quantity = max(1, min(20, int(data.get('quantity', 5))))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Question count must be between 1 and 20'}), 400
     difficulty = str(data.get('difficulty', 'medium'))
     selected_files = data.get('selected_files', [])
+    if difficulty not in ('easy', 'medium', 'hard'):
+        return jsonify({'error': 'Difficulty must be easy, medium, or hard'}), 400
+    if not isinstance(selected_files, list) or not selected_files:
+        return jsonify({'error': 'Select at least one uploaded study document'}), 400
 
-    combined_text = ""
-    for fn in selected_files:
-        p = os.path.join(app.config['UPLOAD_FOLDER'], fn)
-        if os.path.exists(p):
-            combined_text += "\n" + extract_text_from_pdf(p)
+    conn = get_db()
+    placeholders = ','.join('?' for _ in selected_files)
+    owned_files = conn.execute(
+        f'SELECT filename, subject FROM syllabuses WHERE user_id = ? AND category = ? AND filename IN ({placeholders})',
+        (user['id'], 'study_pdf', *selected_files)
+    ).fetchall()
+    conn.close()
+    if len(owned_files) != len(set(selected_files)) or any((r['subject'] or 'Unclassified') != subject for r in owned_files):
+        return jsonify({'error': 'Select uploaded PDFs from the chosen subject only.'}), 400
+    try:
+        query = 'key concepts definitions and important facts' if str(topic).strip().lower() in {'all', 'all topics', 'everything'} else topic
+        passages = get_indexed_passages(user['id'], owned_files, query, max(8, min(18, quantity * 2)))
+        questions = generate_quiz_questions(topic, quantity=quantity, difficulty=difficulty,
+                                            retrieved_passages=passages)
+    except GeminiConfigurationError as exc:
+        return jsonify({'error': str(exc)}), 503
+    except GeminiGenerationError as exc:
+        return jsonify({'error': str(exc)}), 502
+    if not questions:
+        return jsonify({'error': 'Gemini could not create grounded questions from these passages. Try another topic or document.'}), 422
+    return jsonify({'questions': questions, 'topic': topic, 'subject': subject, 'difficulty': difficulty, 'source_count': len(owned_files)})
 
-    questions = generate_quiz_questions(topic, combined_text, quantity=quantity, difficulty=difficulty)
-    return jsonify({'questions': questions})
+@app.route('/api/summarize-material', methods=['POST'])
+def summarize_material():
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    data = request.json or {}
+    selected_files = data.get('selected_files', [])
+    topic = str(data.get('topic', '')).strip()
+    subject = str(data.get('subject') or '').strip()
+    if not isinstance(selected_files, list) or not selected_files:
+        return jsonify({'error': 'Select at least one uploaded study document'}), 400
+    conn = get_db()
+    placeholders = ','.join('?' for _ in selected_files)
+    rows = conn.execute(
+        f'SELECT filename, subject FROM syllabuses WHERE user_id = ? AND category = ? AND filename IN ({placeholders})',
+        (user['id'], 'study_pdf', *selected_files)
+    ).fetchall()
+    conn.close()
+    if len(rows) != len(set(selected_files)) or not subject or any((r['subject'] or 'Unclassified') != subject for r in rows):
+        return jsonify({'error': 'Select uploaded PDFs from one chosen subject.'}), 400
+    try:
+        passages = get_indexed_passages(user['id'], rows, topic, 10)
+        result = summarize_text('', topic, retrieved_passages=passages)
+    except GeminiConfigurationError as exc:
+        return jsonify({'error': str(exc)}), 503
+    except GeminiGenerationError as exc:
+        return jsonify({'error': str(exc)}), 502
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 422
+    result['subject'] = subject
+    result['source_files'] = [r['filename'] for r in rows]
+    return jsonify(result)
+
+
+@app.route('/api/summaries', methods=['GET', 'POST'])
+def summaries_api():
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    conn = get_db()
+    if request.method == 'POST':
+        data = request.json or {}
+        title = str(data.get('title') or '').strip()[:160]
+        subject = str(data.get('subject') or '').strip()[:100]
+        summary = str(data.get('summary') or '').strip()
+        sources = data.get('source_files') or []
+        if not title or not subject or not summary:
+            conn.close()
+            return jsonify({'error': 'Title, subject and summary are required.'}), 400
+        conn.execute('INSERT INTO saved_summaries (user_id, subject, title, topic, summary, source_files) VALUES (?, ?, ?, ?, ?, ?)',
+                     (user['id'], subject, title, str(data.get('topic') or '')[:200], summary, json.dumps(sources)))
+        conn.commit()
+        conn.close()
+        return jsonify({'success': True, 'message': 'Summary saved to your library.'})
+    rows = conn.execute('SELECT id, subject, title, topic, summary, source_files, created_at FROM saved_summaries WHERE user_id = ? ORDER BY id DESC',
+                        (user['id'],)).fetchall()
+    conn.close()
+    return jsonify({'summaries': [{**dict(r), 'source_files': json.loads(r['source_files'] or '[]')} for r in rows]})
+
+
+@app.route('/api/summaries/<int:summary_id>', methods=['DELETE'])
+def delete_summary(summary_id):
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    conn = get_db()
+    cur = conn.execute('DELETE FROM saved_summaries WHERE id = ? AND user_id = ?', (summary_id, user['id']))
+    conn.commit()
+    conn.close()
+    if cur.rowcount == 0:
+        return jsonify({'error': 'Summary not found'}), 404
+    return jsonify({'success': True})
 
 @app.route('/api/submit-quiz-score', methods=['POST'])
 def submit_quiz_score():
@@ -537,27 +792,106 @@ def submit_quiz_score():
         return jsonify({'error': 'Unauthorized'}), 401
 
     data = request.json or {}
-    score = data.get('score')
-    topic = data.get('topic', 'General Assessment')
-    difficulty = data.get('difficulty', 'medium')
-    total_q = int(data.get('total_questions', 5))
-
-    if score is None:
-        return jsonify({'error': 'Score is required'}), 400
-
+    try:
+        score = float(data.get('score'))
+        total_q = int(data.get('total_questions', 0))
+        if not 0 <= score <= 100 or total_q < 1:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Score must be 0–100 and question count must be positive.'}), 400
+    topic = str(data.get('topic') or 'Assessment')[:200]
+    difficulty = str(data.get('difficulty') or 'medium')
+    subject = str(data.get('subject') or '').strip()[:100]
+    linked_session_id = None
+    feature_snapshot = None
     conn = get_db()
-    conn.execute('''
-        INSERT INTO quiz_attempts (user_id, topic, difficulty, score, total_questions)
-        VALUES (?, ?, ?, ?, ?)
-    ''', (user['id'], topic, difficulty, float(score), total_q))
-    conn.commit()
+    try:
+        session_data = data.get('study_session')
+        existing_session_id = data.get('study_session_id')
+        if existing_session_id:
+            existing_session = conn.execute('SELECT * FROM study_sessions WHERE id = ? AND user_id = ?',
+                                            (existing_session_id, user['id'])).fetchone()
+            if not existing_session:
+                raise ValueError('Study session not found for this account.')
+            linked_session_id = existing_session['id']
+            subject = existing_session['subject']
+            values = dict(existing_session)
+            values['duration_min'] = existing_session['duration_min']
+        elif session_data:
+            values = parse_study_session(session_data)
+            if subject and values['subject'].casefold() != subject.casefold():
+                raise ValueError('Quiz subject and study-session subject do not match.')
+            subject = values['subject']
+            linked_session_id = insert_study_session(conn, user['id'], values)
+            readiness_history = [dict(r) for r in conn.execute(
+                'SELECT sleep_hours, sleep_quality, rested_rating FROM study_sessions WHERE user_id = ? ORDER BY id DESC',
+                (user['id'],)
+            ).fetchall()]
+            readiness_score = estimate_fatigue(readiness_history)['readiness_score']
+            events = [dict(r) for r in conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()]
+            workload = calculate_workload_metrics(events)
+            commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
+            prior = conn.execute('SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?', (user['id'], subject)).fetchone()['score']
+            feature_snapshot = json.dumps({
+                'study_duration_hrs': float(values['duration_min']) / 60,
+                'study_hour': datetime.now().hour,
+                'subject_difficulty': quiz_difficulty_level(difficulty),
+                'sleep_hours': values['sleep_hours'],
+                'sleep_quality': values['sleep_quality'],
+                'readiness_score': readiness_score,
+                'workload_score': workload['workload_score'],
+                'commute_deviation': commute['deviation_min'] if commute else None,
+                'prior_subject_score': float(prior) if prior is not None else None,
+            })
+        elif subject:
+            # A quiz started from Study tools still belongs to the latest confirmed
+            # session for that subject when the caller did not pass an explicit link.
+            prior_session = conn.execute(
+                'SELECT id FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1',
+                (user['id'], subject)
+            ).fetchone()
+            if prior_session:
+                linked_session_id = prior_session['id']
+        if linked_session_id and feature_snapshot is None:
+            session_row = conn.execute('SELECT * FROM study_sessions WHERE id = ?', (linked_session_id,)).fetchone()
+            values = dict(session_row)
+            events = [dict(r) for r in conn.execute('SELECT * FROM academic_events WHERE user_id = ?', (user['id'],)).fetchall()]
+            workload = calculate_workload_metrics(events)
+            commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
+            prior = conn.execute('SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?', (user['id'], subject)).fetchone()['score']
+            readiness_history = [dict(r) for r in conn.execute(
+                'SELECT sleep_hours, sleep_quality, rested_rating FROM study_sessions WHERE user_id = ? ORDER BY id DESC',
+                (user['id'],)
+            ).fetchall()]
+            readiness_score = estimate_fatigue(readiness_history)['readiness_score']
+            hour_row = conn.execute("SELECT CAST(strftime('%H', ?) AS INTEGER) AS hour", (values['start_time'],)).fetchone()
+            feature_snapshot = json.dumps({
+                'study_duration_hrs': float(values['duration_min']) / 60,
+                'study_hour': hour_row['hour'],
+                'subject_difficulty': quiz_difficulty_level(difficulty),
+                'sleep_hours': values.get('sleep_hours'), 'sleep_quality': values.get('sleep_quality'),
+                'readiness_score': readiness_score,
+                'workload_score': workload['workload_score'],
+                'commute_deviation': commute['deviation_min'] if commute else None,
+                'prior_subject_score': float(prior) if prior is not None else None,
+            })
+        conn.execute('''
+            INSERT INTO quiz_attempts (user_id, topic, difficulty, score, total_questions, linked_study_id, subject, feature_snapshot)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (user['id'], topic, difficulty, score, total_q, linked_session_id, subject or None, feature_snapshot))
+        conn.commit()
+    except ValueError as exc:
+        conn.rollback()
+        conn.close()
+        return jsonify({'error': str(exc) or 'Invalid quiz submission.'}), 400
+    except Exception:
+        conn.rollback()
+        conn.close()
+        raise
     conn.close()
-
-    return jsonify({
-        'success': True,
-        'new_score': float(score),
-        'message': f'Quiz attempt recorded. Score: {score}%'
-    })
+    return jsonify({'success': True, 'new_score': score, 'linked_study_id': linked_session_id,
+                    'subject': subject or None,
+                    'message': 'Quiz score and study session saved together.' if linked_session_id else f'Quiz score recorded: {score}%.'})
 
 if __name__ == '__main__':
     print("CogniSync Backend Server running on http://localhost:5000")

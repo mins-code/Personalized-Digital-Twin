@@ -67,7 +67,7 @@ export default function QuizCheckPage() {
           {!message && (
             <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', marginBottom: '2rem', lineHeight: 1.6 }}>
               Great work! Consistent quizzing helps reinforce memory consolidation and spaced-repetition benefits.
-              Keep logging your study sessions to improve your retention predictions.
+              Keep logging study sessions and taking quizzes to build the outcome history for future CogniSync model evaluation.
             </p>
           )}
 
@@ -93,8 +93,7 @@ export default function QuizCheckPage() {
         <div className="glass-panel" style={{ marginTop: '1.25rem', padding: '1.25rem 1.5rem' }}>
           <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
             <span style={{ color: 'var(--accent)', fontWeight: 600 }}>💡 Tip: </span>
-            Your quiz score is factored into CogniSync's retention calibration. The more quizzes you take,
-            the more accurate your predicted retention windows become.
+            Your score is stored as an observed quiz outcome. CogniSync does not yet have enough product data to claim a validated personalized retention model.
           </p>
         </div>
       </div>

@@ -1,141 +1,116 @@
-import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { generateQuiz, listSyllabuses } from '../api';
+import { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import {
+  generateQuiz, listSyllabuses,
+  saveSummary, summarizeMaterial,
+} from '../api';
 import NoiseOverlay from '../components/NoiseOverlay';
 
 export default function QuizSetupPage() {
   const navigate = useNavigate();
-  const [topic, setTopic]       = useState('');
-  const [difficulty, setDiff]   = useState('medium');
+  const location = useLocation();
+  const linkedSession = location.state?.studySession || null;
+  const linkedSessionId = location.state?.studySessionId || null;
+  const [topic, setTopic] = useState(linkedSession?.topic || '');
+  const [subject, setSubject] = useState(linkedSession?.subject || '');
+  const [difficulty, setDifficulty] = useState('medium');
   const [quantity, setQuantity] = useState(5);
-  const [syllabuses, setSyllabuses] = useState([]);
-  const [selected, setSelected]     = useState([]);
+  const [documents, setDocuments] = useState([]);
+  const [selected, setSelected] = useState([]);
+  const [summaryResult, setSummaryResult] = useState(null);
+  const [summaryTitle, setSummaryTitle] = useState('');
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError]     = useState('');
-
+  const [summarizing, setSummarizing] = useState(false);
+  const [savingSummary, setSavingSummary] = useState(false);
   useEffect(() => {
-    listSyllabuses()
-      .then(res => {
-        const files = res.data.syllabuses || [];
-        setSyllabuses(files);
-        setSelected(files.map(f => f.filename));  // select all by default
-      })
-      .catch(() => {});
+    listSyllabuses().then(docRes => {
+      const files = docRes.data.syllabuses || [];
+      setDocuments(files);
+      const subjects = [...new Set(files.map(file => file.subject).filter(Boolean))];
+      setSubject(current => current || subjects[0] || '');
+    }).catch(() => setError('Could not load your study library. Check that the backend is running.'));
   }, []);
-
-  const toggleFile = (filename) => {
-    setSelected(prev =>
-      prev.includes(filename) ? prev.filter(f => f !== filename) : [...prev, filename]
-    );
-  };
-
-  const handleBeginScan = async () => {
-    if (!topic.trim()) { setError('Please enter a topic focus.'); return; }
-    setError('');
-    setLoading(true);
+  const subjectDocuments = useMemo(() => documents.filter(file => file.subject === subject), [documents, subject]);
+  useEffect(() => setSelected(subjectDocuments.map(file => file.filename)), [subjectDocuments]);
+  const toggleFile = filename => setSelected(current =>
+    current.includes(filename) ? current.filter(file => file !== filename) : [...current, filename]
+  );
+  const handleSummary = async () => {
+    setError(''); setSummaryResult(null); setSummarizing(true);
     try {
-      const res = await generateQuiz(topic, selected, quantity, difficulty);
-      navigate('/quiz', { state: { questions: res.data.questions, topic } });
-    } catch (err) {
-      setError(err?.response?.data?.error || 'Failed to generate quiz. Make sure a syllabus is uploaded.');
-    } finally {
-      setLoading(false);
-    }
+      const response = await summarizeMaterial(selected, topic, subject);
+      setSummaryResult(response.data);
+      setSummaryTitle(response.data.title || topic || (subject + ' study notes'));
+    } catch (err) { setError(err?.response?.data?.error || 'Gemini could not summarize this material.'); }
+    finally { setSummarizing(false); }
   };
-
-  const diffs = ['easy', 'medium', 'hard'];
-
+  const handleSaveSummary = async () => {
+    if (!summaryResult || !summaryTitle.trim()) return;
+    setSavingSummary(true); setError('');
+    try {
+      await saveSummary({ subject, title: summaryTitle, topic, summary: summaryResult.summary,
+        source_files: summaryResult.source_files || selected });
+    } catch (err) { setError(err?.response?.data?.error || 'Could not save this summary.'); }
+    finally { setSavingSummary(false); }
+  };
+  const handleGenerateQuiz = async () => {
+    if (!subject) { setError('Upload a PDF first so Gemini can classify its subject.'); return; }
+    if (!topic.trim()) { setError('Enter a topic focus.'); return; }
+    if (!selected.length) { setError('Select at least one PDF for this subject.'); return; }
+    setError(''); setLoading(true);
+    try {
+      const response = await generateQuiz(topic, subject, selected, quantity, difficulty);
+      const studySession = linkedSession ? { ...linkedSession, subject, topic } : null;
+      navigate('/quiz', { state: { questions: response.data.questions, topic, subject, difficulty,
+        studySession, studySessionId: linkedSessionId } });
+    } catch (err) { setError(err?.response?.data?.error || 'Gemini could not generate this quiz.'); }
+    finally { setLoading(false); }
+  };
   return (
-    <div className="page-container ambient-bg" style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5rem 1.5rem' }}>
+    <div className="page-container ambient-bg" style={{ minHeight: '100vh', padding: '6rem 1.5rem 3rem' }}>
       <NoiseOverlay />
-
-      <div className="glass-panel" style={{ width: '100%', maxWidth: '520px', borderRadius: '1.75rem', padding: '2.5rem', position: 'relative', overflow: 'hidden', zIndex: 10 }}>
-        <div style={{ position: 'absolute', top: 0, right: 0, width: '16rem', height: '16rem', background: 'rgba(69,80,31,0.1)', borderRadius: '50%', filter: 'blur(80px)', transform: 'translate(25%,-25%)' }} />
-
-        <h1 style={{ fontFamily: 'Newsreader, serif', fontSize: '2.5rem', textAlign: 'center', color: 'var(--secondary-fixed)', marginBottom: '2.5rem', textShadow: '0 0 15px rgba(219,233,169,0.3)', position: 'relative', zIndex: 1 }}>
-          Quiz Parameters
-        </h1>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '2.5rem', position: 'relative', zIndex: 1 }}>
-
-          {/* Topic */}
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            <label className="label-sm" style={{ marginBottom: '1rem', color: 'var(--tertiary-fixed)' }}>Topic Focus</label>
-            <input
-              className="ghost-input"
-              type="text"
-              value={topic}
-              onChange={e => setTopic(e.target.value)}
-              placeholder="e.g. Cellular Respiration or 'all topics'"
-            />
+      <main style={{ maxWidth: 900, margin: '0 auto', position: 'relative', zIndex: 10 }}>
+        <header style={{ marginBottom: '1.5rem' }}>
+          <p className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>GEMINI STUDY WORKSPACE</p>
+          <h1 className="newsreader" style={{ fontSize: '2.3rem', marginTop: '.4rem' }}>Study tools</h1>
+          <p style={{ color: 'var(--on-surface-variant)', marginTop: '.5rem' }}>Gemini uses retrieved passages from your PDFs. Choose one subject at a time.</p>
+        </header>
+        <section className="glass-panel" style={{ borderRadius: 'var(--radius-2xl)', padding: '2rem', display: 'grid', gap: '1.25rem' }}>
+          <div><label className="label-sm">Subject folder</label>
+            <select className="ghost-select" value={subject} onChange={event => setSubject(event.target.value)} disabled={Boolean(linkedSession || linkedSessionId)}>
+              {!subject && <option value="">Upload a study PDF to get started</option>}
+              {[...new Set(documents.map(file => file.subject).filter(Boolean))].map(value => <option key={value} value={value}>{value}</option>)}
+            </select>
           </div>
-
-          {/* Difficulty */}
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            <label className="label-sm" style={{ marginBottom: '1rem', color: 'var(--tertiary-fixed)' }}>Complexity Depth</label>
-            <div className="diff-toggle">
-              {diffs.map(d => (
-                <button
-                  key={d}
-                  className={`diff-btn${difficulty === d ? ' active' : ''}`}
-                  onClick={() => setDiff(d)}
-                  type="button"
-                >
-                  {d.charAt(0).toUpperCase() + d.slice(1)}
-                </button>
-              ))}
-            </div>
+          <div><label className="label-sm">Topic focus</label>
+            <input className="ghost-input" value={topic} onChange={event => setTopic(event.target.value)} placeholder="e.g. virtual memory, cell division" />
           </div>
-
-          {/* Quantity */}
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            <label className="label-sm" style={{ marginBottom: '1rem', color: 'var(--tertiary-fixed)' }}>Question Quantity</label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <input
-                className="ghost-input"
-                type="number"
-                min="1"
-                max="20"
-                value={quantity}
-                onChange={e => setQuantity(parseInt(e.target.value) || 5)}
-                style={{ maxWidth: '5rem' }}
-              />
-              <span style={{ fontSize: '0.75rem', color: 'rgba(219,233,169,0.6)', textTransform: 'uppercase', letterSpacing: '0.15em' }}>Questions</span>
-            </div>
+          <div><label className="label-sm" style={{ display: 'block', marginBottom: '.6rem' }}>Course PDFs</label>
+            {subjectDocuments.length ? subjectDocuments.map(file => <label key={file.filename} style={{ display: 'flex', gap: '.65rem', alignItems: 'center', padding: '.5rem 0', color: 'var(--on-surface-variant)' }}>
+              <input type="checkbox" checked={selected.includes(file.filename)} onChange={() => toggleFile(file.filename)} />{file.display_name}
+            </label>) : <p style={{ color: 'var(--text-muted)' }}>No PDFs in this subject folder yet. Upload one from Dashboard.</p>}
           </div>
-
-          {/* File selection */}
-          {syllabuses.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <label className="label-sm" style={{ marginBottom: '1rem', color: 'var(--tertiary-fixed)' }}>Syllabus Source</label>
-              {syllabuses.map(s => (
-                <label key={s.filename} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem', cursor: 'pointer', fontSize: '0.875rem', color: 'var(--on-surface-variant)' }}>
-                  <input
-                    type="checkbox"
-                    checked={selected.includes(s.filename)}
-                    onChange={() => toggleFile(s.filename)}
-                    style={{ accentColor: 'var(--secondary-fixed)', width: '1rem', height: '1rem' }}
-                  />
-                  {s.display_name}
-                </label>
-              ))}
-            </div>
-          )}
-
-          {error && <p className="msg-error" style={{ textAlign: 'center' }}>{error}</p>}
-
-          <button
-            className="glow-button"
-            onClick={handleBeginScan}
-            disabled={loading}
-            style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.75rem', paddingTop: '1.25rem', paddingBottom: '1.25rem' }}
-          >
-            <span className="material-symbols-outlined" style={{ transition: 'transform 0.7s', transform: loading ? 'rotate(180deg)' : 'none' }}>radar</span>
-            {loading ? 'Scanning Neural Memory…' : 'Begin Neural Scan'}
-          </button>
-        </div>
-      </div>
+          <div style={{ display: 'flex', gap: '.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button type="button" className="secondary-button" onClick={handleSummary} disabled={summarizing || !selected.length}>{summarizing ? 'Asking Gemini for summary…' : 'Generate summary'}</button>
+            <label className="label-sm">Quiz difficulty</label>
+            <select className="ghost-select" style={{ width: 140 }} value={difficulty} onChange={event => setDifficulty(event.target.value)}>
+              {['easy', 'medium', 'hard'].map(value => <option key={value} value={value}>{value}</option>)}
+            </select>
+            <input className="ghost-input" aria-label="Question count" type="number" min="1" max="20" value={quantity}
+              onChange={event => setQuantity(Math.max(1, Math.min(20, Number(event.target.value) || 1)))} style={{ width: 110 }} />
+          </div>
+          {summaryResult && <article className="rag-summary">
+            <label className="label-sm">Title for your summary</label>
+            <input className="ghost-input" value={summaryTitle} onChange={event => setSummaryTitle(event.target.value)} />
+            <h2 style={{ marginTop: '1rem' }}>{summaryTitle}</h2><p>{summaryResult.summary}</p>
+            <small>Generated by Gemini from {summaryResult.sources?.length || 0} retrieved passages.</small>
+            <button type="button" className="secondary-button" onClick={handleSaveSummary} disabled={savingSummary}>{savingSummary ? 'Saving…' : 'Save to summary library'}</button>
+          </article>}
+          {error && <p className="msg-error">{error}</p>}
+          <button type="button" className="glow-button" onClick={handleGenerateQuiz} disabled={loading || !subjectDocuments.length}>{loading ? 'Generating with Gemini…' : 'Generate topic quiz'}</button>
+        </section>
+      </main>
     </div>
   );
 }
-
