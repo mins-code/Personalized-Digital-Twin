@@ -91,8 +91,8 @@ export default function SimulatorPage() {
   const commute = meta?.commute_status || {};
   const workload = meta?.workload_metrics || {};
   const score = result?.status === 'personalized_subject_model' ? result.score : null;
-  return <div className="page-main"><NoiseOverlay /><div className="ambient-bg" />
-    <main style={{ maxWidth: 1050, margin: '0 auto', padding: '2.5rem 1.5rem' }}>
+  return <div className="page-container ambient-bg"><NoiseOverlay />
+    <main className="page-main" style={{ maxWidth: 1050 }}>
       <header style={{ marginBottom: '1.5rem' }}>
         <span className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>SUBJECT-SPECIFIC WHAT-IF PLANNER</span>
         <h1 className="newsreader" style={{ fontSize: '2.1rem', margin: '.4rem 0' }}>Next quiz score scenario</h1>

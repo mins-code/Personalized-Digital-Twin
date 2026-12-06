@@ -7,11 +7,9 @@ export default function QuizCheckPage() {
   const { score, total, message } = location.state || {};
 
   return (
-    <div className="page-main">
+    <div className="page-container ambient-bg">
       <NoiseOverlay />
-      <div className="ambient-bg" />
-
-      <div style={{ maxWidth: 640, margin: '0 auto', padding: '3rem 1.5rem' }}>
+      <main className="page-main" style={{ maxWidth: 640 }}>
         <div className="glass-panel" style={{ textAlign: 'center', padding: '3rem 2.5rem' }}>
           {/* Icon */}
           <div style={{
@@ -96,7 +94,7 @@ export default function QuizCheckPage() {
             Your score is stored as an observed quiz outcome. CogniSync does not yet have enough product data to claim a validated personalized retention model.
           </p>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

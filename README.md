@@ -19,6 +19,8 @@ CogniSync is a personalized study workspace that connects a student's study acti
 
 The app uses actual user records for personalization. When there is not enough data to fit a personal model, it reports that more records are needed instead of presenting a fabricated personalized estimate.
 
+For the detailed implementation inventory, integration backlog, retraining status, and end-to-end verification plan, see [HANDOFF.md](HANDOFF.md).
+
 ## Requirements
 
 - Python 3.10 or newer

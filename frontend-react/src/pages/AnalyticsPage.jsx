@@ -128,11 +128,9 @@ export default function AnalyticsPage() {
   };
 
   return (
-    <div className="page-main">
+    <div className="page-container ambient-bg">
       <NoiseOverlay />
-      <div className="ambient-bg" />
-
-      <div style={{ maxWidth: 1100, margin: '0 auto', padding: '2.5rem 1.5rem' }}>
+      <main className="page-main" style={{ maxWidth: 1100 }}>
         <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
             <h1 className="newsreader" style={{ fontSize: '2.1rem', marginBottom: '0.3rem', color: 'var(--text-primary)' }}>
@@ -251,7 +249,7 @@ export default function AnalyticsPage() {
             </div>
           </>
         )}
-      </div>
+      </main>
     </div>
   );
 }

@@ -3,7 +3,6 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import AuthGuard from './components/AuthGuard';
 import Navbar from './components/Navbar';
-import NoiseOverlay from './components/NoiseOverlay';
 
 import LandingPage    from './pages/LandingPage';
 import LoginPage      from './pages/LoginPage';
@@ -20,7 +19,6 @@ import TimetablePage  from './pages/TimetablePage';
 export default function App() {
   return (
     <AuthProvider>
-      <NoiseOverlay />
       <Navbar />
       <Routes>
         {/* Public */}

@@ -22,10 +22,10 @@ export default function Navbar() {
   return (
     <header className="navbar">
       <div className="navbar-inner">
-        <NavLink to="/" className="navbar-brand">CogniSync</NavLink>
+        <NavLink to="/" className="navbar-brand"><span className="brand-mark">C</span><span>CogniSync</span></NavLink>
 
         {isAuthenticated && (
-          <nav className="navbar-links" style={{ flexWrap: 'wrap' }}>
+          <nav className="navbar-links">
             {links.map(({ to, label }) => (
               <NavLink
                 key={to}
