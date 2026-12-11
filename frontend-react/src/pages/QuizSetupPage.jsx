@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   generateQuiz, listSyllabuses, listScorePredictions,
-  saveSummary, summarizeMaterial,
+  saveSummary, summarizeMaterial, submitContentReport,
 } from '../api';
 import NoiseOverlay from '../components/NoiseOverlay';
+import MeaningCheckerPanel from '../components/MeaningCheckerPanel';
 
 export default function QuizSetupPage() {
   const navigate = useNavigate();
@@ -15,10 +16,17 @@ export default function QuizSetupPage() {
   const [subject, setSubject] = useState(linkedSession?.subject || location.state?.subject || '');
   const [difficulty, setDifficulty] = useState('medium');
   const [quantity, setQuantity] = useState(5);
+  const [scheduleDelayed, setScheduleDelayed] = useState(false);
   const [documents, setDocuments] = useState([]);
   const [selected, setSelected] = useState([]);
   const [summaryResult, setSummaryResult] = useState(null);
   const [summaryTitle, setSummaryTitle] = useState('');
+  const [saveSuccess, setSaveSuccess] = useState('');
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('Factual inaccuracy');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportSending, setReportSending] = useState(false);
+  const [reportMsg, setReportMsg] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
@@ -51,7 +59,8 @@ export default function QuizSetupPage() {
     current.includes(filename) ? current.filter(file => file !== filename) : [...current, filename]
   );
   const handleSummary = async () => {
-    setError(''); setSummaryResult(null); setSummarizing(true);
+    setError(''); setSaveSuccess(''); setReportMsg(''); setReportOpen(false);
+    setSummaryResult(null); setSummarizing(true);
     try {
       const response = await summarizeMaterial(selected, topic, subject);
       setSummaryResult(response.data);
@@ -61,12 +70,39 @@ export default function QuizSetupPage() {
   };
   const handleSaveSummary = async () => {
     if (!summaryResult || !summaryTitle.trim()) return;
-    setSavingSummary(true); setError('');
+    setSavingSummary(true); setError(''); setSaveSuccess('');
     try {
       await saveSummary({ subject, title: summaryTitle, topic, summary: summaryResult.summary,
         source_files: summaryResult.source_files || selected });
+      setSaveSuccess('Summary saved to your library.');
     } catch (err) { setError(err?.response?.data?.error || 'Could not save this summary.'); }
     finally { setSavingSummary(false); }
+  };
+  const handleRevisedSummary = (revisedText) => {
+    if (!revisedText) return;
+    setSummaryResult(current => (current ? { ...current, summary: revisedText } : current));
+    setSaveSuccess('');
+  };
+  const handleReportSummary = async () => {
+    if (!summaryResult) return;
+    setReportSending(true); setReportMsg(''); setError('');
+    try {
+      await submitContentReport({
+        content_type: 'summary',
+        subject,
+        topic: topic || summaryTitle,
+        content_excerpt: (summaryResult.summary || '').slice(0, 500),
+        reason: reportReason,
+        details: reportDetails.trim(),
+      });
+      setReportMsg('Thank you — your report has been recorded.');
+      setReportOpen(false);
+      setReportDetails('');
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Could not submit report.');
+    } finally {
+      setReportSending(false);
+    }
   };
   const handleGenerateQuiz = async () => {
     if (!subject) { setError('Upload a PDF first so Gemini can classify its subject.'); return; }
@@ -76,8 +112,17 @@ export default function QuizSetupPage() {
     try {
       const response = await generateQuiz(topic, subject, selected, quantity, difficulty);
       const studySession = linkedSession ? { ...linkedSession, subject, topic } : null;
-      navigate('/quiz', { state: { questions: response.data.questions, topic, subject, difficulty,
-        studySession, studySessionId: linkedSessionId, scorePredictionId: scorePredictionId || null } });
+      navigate('/quiz', { state: {
+        questions: response.data.questions,
+        topic,
+        subject,
+        difficulty,
+        selectedFiles: selected,
+        studySession,
+        studySessionId: linkedSessionId,
+        scorePredictionId: scorePredictionId || null,
+        scheduleDelayedDays: scheduleDelayed ? 3 : null,
+      } });
     } catch (err) { setError(err?.response?.data?.error || 'Gemini could not generate this quiz.'); }
     finally { setLoading(false); }
   };
@@ -125,13 +170,110 @@ export default function QuizSetupPage() {
             <input className="ghost-input" aria-label="Question count" type="number" min="1" max="20" value={quantity}
               onChange={event => setQuantity(Math.max(1, Math.min(20, Number(event.target.value) || 1)))} style={{ width: 110 }} />
           </div>
-          {summaryResult && <article className="rag-summary">
-            <label className="label-sm">Title for your summary</label>
-            <input className="ghost-input" value={summaryTitle} onChange={event => setSummaryTitle(event.target.value)} />
-            <h2 style={{ marginTop: '1rem' }}>{summaryTitle}</h2><p>{summaryResult.summary}</p>
-            <small>Generated by Gemini from {summaryResult.sources?.length || 0} retrieved passages.</small>
-            <button type="button" className="secondary-button" onClick={handleSaveSummary} disabled={savingSummary}>{savingSummary ? 'Saving…' : 'Save to summary library'}</button>
-          </article>}
+          {summaryResult && (
+            <div style={{ display: 'grid', gap: '1rem' }}>
+              <article className="rag-summary">
+                <label className="label-sm">Title for your summary</label>
+                <input className="ghost-input" value={summaryTitle} onChange={event => { setSummaryTitle(event.target.value); setSaveSuccess(''); }} />
+                <h2 style={{ marginTop: '1rem' }}>{summaryTitle}</h2>
+                <p>{summaryResult.summary}</p>
+                <small>Generated by Gemini from {summaryResult.sources?.length || 0} retrieved passages.</small>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', alignItems: 'center', marginTop: '0.9rem' }}>
+                  <button type="button" className="secondary-button" onClick={handleSaveSummary} disabled={savingSummary}>
+                    {savingSummary ? 'Saving…' : 'Save to summary library'}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    style={{ fontSize: '0.75rem', padding: '0.45rem 0.75rem', minHeight: 34, color: 'var(--tertiary)' }}
+                    onClick={() => setReportOpen(open => !open)}
+                  >
+                    {reportOpen ? 'Cancel report' : 'Report inaccurate summary'}
+                  </button>
+                </div>
+                {saveSuccess && (
+                  <p role="status" className="msg-success" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                    {saveSuccess}
+                  </p>
+                )}
+                {reportMsg && (
+                  <p role="status" className="msg-success" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                    {reportMsg}
+                  </p>
+                )}
+                {reportOpen && (
+                  <div style={{
+                    marginTop: '0.85rem', padding: '0.85rem', borderRadius: 10,
+                    background: 'rgba(17,20,14,0.6)', border: '1px solid rgba(215,195,176,0.22)',
+                    display: 'grid', gap: '0.6rem',
+                  }}>
+                    <label className="label-sm">
+                      Reason
+                      <select
+                        className="ghost-select"
+                        style={{ marginTop: '0.35rem', minHeight: 38, fontSize: '0.85rem' }}
+                        value={reportReason}
+                        onChange={e => setReportReason(e.target.value)}
+                      >
+                        <option value="Factual inaccuracy">Factual inaccuracy</option>
+                        <option value="Contradicts textbook">Contradicts textbook</option>
+                        <option value="Missing key definition or formula">Missing key definition or formula</option>
+                        <option value="Off-topic or unclear">Off-topic or unclear</option>
+                      </select>
+                    </label>
+                    <label className="label-sm">
+                      Details (optional)
+                      <input
+                        className="ghost-input"
+                        style={{ marginTop: '0.35rem', minHeight: 38, fontSize: '0.85rem' }}
+                        placeholder="Describe what looked inaccurate…"
+                        value={reportDetails}
+                        onChange={e => setReportDetails(e.target.value)}
+                      />
+                    </label>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={reportSending}
+                        onClick={handleReportSummary}
+                      >
+                        {reportSending ? 'Submitting…' : 'Submit report'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </article>
+
+              <MeaningCheckerPanel
+                simplifiedText={summaryResult.summary}
+                sourcePassages={summaryResult.sources || []}
+                subject={subject}
+                selectedFiles={summaryResult.source_files || selected}
+                topic={topic}
+                onRevisedText={handleRevisedSummary}
+              />
+            </div>
+          )}
+
+          <label style={{
+            display: 'flex', alignItems: 'center', gap: '0.65rem', padding: '0.75rem 0.95rem',
+            borderRadius: 10, background: 'rgba(201,214,155,0.06)', border: '1px solid rgba(201,214,155,0.16)',
+            color: 'var(--on-surface-variant)', fontSize: '0.86rem', cursor: 'pointer',
+          }}>
+            <input
+              type="checkbox"
+              checked={scheduleDelayed}
+              onChange={event => setScheduleDelayed(event.target.checked)}
+            />
+            <span>
+              <strong style={{ color: 'var(--secondary-fixed)' }}>Schedule a delayed retention quiz in 3 days</strong>
+              <span style={{ display: 'block', fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                Automatically queues a follow-up retention check 3 days after you submit this quiz.
+              </span>
+            </span>
+          </label>
+
           {error && <p className="msg-error">{error}</p>}
           <button type="button" className="glow-button" onClick={handleGenerateQuiz} disabled={loading || !subjectDocuments.length}>{loading ? 'Generating with Gemini…' : 'Generate topic quiz'}</button>
         </section>

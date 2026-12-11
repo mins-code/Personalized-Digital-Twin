@@ -1,12 +1,12 @@
 import { useEffect, useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { 
-  getDashboardStats, 
-  getDashboardMeta, 
-  uploadSyllabus, 
-  listSyllabuses, 
-  deleteSyllabus, 
+import {
+  getDashboardStats,
+  getDashboardMeta,
+  getModelStatus,
+  uploadSyllabus,
+  listSyllabuses,
   deleteSingleSyllabus,
   getSyllabusUploadJob,
   confirmSyllabusSubject,
@@ -21,12 +21,14 @@ import {
 import { Line } from 'react-chartjs-2';
 import NoiseOverlay from '../components/NoiseOverlay';
 import LoadingSpinner from '../components/LoadingSpinner';
+import DelayedQuizPanel from '../components/DelayedQuizPanel';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler);
 
 export default function DashboardPage() {
   const { user } = useAuth();
   const [meta, setMeta]           = useState(null);
+  const [modelStatus, setModelStatus] = useState(null);
   const [chartData, setChartData] = useState(null);
   const [syllabuses, setSyllabuses] = useState([]);
   const [uploading, setUploading]   = useState(false);
@@ -43,8 +45,14 @@ export default function DashboardPage() {
   const syllabusInputRef = useRef(null);
 
   const fetchDashboardData = () => {
-    return Promise.all([getDashboardStats(), getDashboardMeta(), listSyllabuses(), listSavedSummaries()])
-      .then(([statsRes, metaRes, sylRes, summariesRes]) => {
+    return Promise.all([
+      getDashboardStats(),
+      getDashboardMeta(),
+      listSyllabuses(),
+      listSavedSummaries(),
+      getModelStatus().catch(() => ({ data: null })),
+    ])
+      .then(([statsRes, metaRes, sylRes, summariesRes, modelRes]) => {
         setChartData({
           labels: statsRes.data.labels,
           datasets: [{
@@ -64,6 +72,7 @@ export default function DashboardPage() {
         setMeta(metaRes.data);
         setSyllabuses(sylRes.data.syllabuses || []);
         setSavedSummaries(summariesRes.data.summaries || []);
+        setModelStatus(modelRes?.data || null);
       })
       .catch((err) => console.error("Error loading dashboard data:", err))
       .finally(() => setLoading(false));
@@ -182,12 +191,31 @@ export default function DashboardPage() {
   const {
     best_time,
     log_count,
-    progress_percentage,
     fatigue_estimate,
     workload_metrics,
     commute_status,
     recommended_windows,
   } = meta || {};
+
+  const availableSubjects = Object.keys(subjectFolders).filter(name => name && name !== 'Subject pending' && name !== 'Unclassified');
+
+  const modelsObj = modelStatus?.models || modelStatus || {};
+  const scoreModelInfo = modelsObj.next_quiz_score || modelsObj.score || null;
+  const delayedModelInfo = modelsObj.delayed_retention || null;
+  const fatigueModelInfo = modelsObj.fatigue || null;
+  const formatModelLabel = (info, fallback) => {
+    if (!info) return fallback;
+    if (info.status_label) return info.status_label;
+    if (info.label) return info.label;
+    const statusMap = {
+      active: 'Personal model active',
+      pretrained_shared: 'Shared pretrained model',
+      insufficient_data: 'Not enough labeled data',
+      unavailable: 'Model unavailable',
+      failed: 'Model unavailable',
+    };
+    return statusMap[info.status] || info.status || fallback;
+  };
 
   return (
     <div className="page-container ambient-bg">
@@ -197,12 +225,24 @@ export default function DashboardPage() {
         {/* ── Welcome Header ── */}
         <div style={{ marginBottom: '2rem' }}>
           <div className="glass-panel" style={{ borderRadius: 'var(--radius-lg)', padding: '1rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-            <p style={{ fontFamily: 'Newsreader, serif', fontSize: '1.25rem', fontStyle: 'italic', color: 'var(--tertiary-fixed)', margin: 0 }}>
-              Welcome back, {user?.student_id || meta?.student_id || 'Student'}
-            </p>
-            <div style={{ display: 'flex', gap: '0.75rem' }}>
+            <div>
+              <p style={{ fontFamily: 'Newsreader, serif', fontSize: '1.25rem', fontStyle: 'italic', color: 'var(--tertiary-fixed)', margin: 0 }}>
+                Welcome back, {user?.student_id || meta?.student_id || 'Student'}
+              </p>
+              {modelStatus && (
+                <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0.2rem 0 0' }}>
+                  Score model: <strong style={{ color: 'var(--secondary-fixed)' }}>{formatModelLabel(scoreModelInfo, 'Checking')}</strong>
+                  {' · '}Delayed retention: <strong style={{ color: 'var(--on-surface-variant)' }}>{formatModelLabel(delayedModelInfo, 'Not enough labeled data')}</strong>
+                  {' · '}Fatigue: <strong style={{ color: 'var(--on-surface-variant)' }}>{formatModelLabel(fatigueModelInfo, 'Shared pretrained model')}</strong>
+                </p>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
               <Link to="/timetable" className="glow-button" style={{ padding: '0.45rem 1rem', fontSize: '0.8rem', textDecoration: 'none' }}>
                 + Upload / Edit Timetable
+              </Link>
+              <Link to="/settings" className="secondary-button" style={{ padding: '0.45rem 0.95rem', fontSize: '0.8rem', textDecoration: 'none' }}>
+                Settings &amp; Privacy
               </Link>
             </div>
           </div>
@@ -247,14 +287,19 @@ export default function DashboardPage() {
                 </span>
               </div>
 
-              <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.85rem 1rem', borderRadius: 8 }}>
-                <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Commute Context</span>
-                <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--text-primary)', fontSize: '1rem' }}>
-                  {commute_status?.deviation_min != null ? `${commute_status.deviation_min > 0 ? '+' : ''}${commute_status.deviation_min} min deviation` : 'No commute record'}
-                </p>
-                <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                  {commute_status?.actual_duration_min != null ? `Actual: ${commute_status.actual_duration_min}m (expected: ${commute_status.expected_duration_min}m)` : 'Add commute records to personalize this context'}
-                </span>
+              <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.85rem 1rem', borderRadius: 8, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '0.45rem' }}>
+                <div>
+                  <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Commute Context</span>
+                  <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--text-primary)', fontSize: '1rem' }}>
+                    {commute_status?.deviation_min != null ? `${commute_status.deviation_min > 0 ? '+' : ''}${commute_status.deviation_min} min deviation` : 'No commute record'}
+                  </p>
+                  <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                    {commute_status?.actual_duration_min != null ? `Actual: ${commute_status.actual_duration_min}m (expected: ${commute_status.expected_duration_min}m)` : 'Add commute records to personalize this context'}
+                  </span>
+                </div>
+                <Link to="/commute" style={{ fontSize: '0.74rem', color: 'var(--secondary-fixed)', fontWeight: 600, textDecoration: 'underline', textUnderlineOffset: 3 }}>
+                  Manage commute &amp; map →
+                </Link>
               </div>
 
               <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.85rem 1rem', borderRadius: 8 }}>
@@ -266,6 +311,28 @@ export default function DashboardPage() {
                   {workload_metrics?.class_hours_day ?? 0}h Classes · {workload_metrics?.scheduled_free_hours_day ?? 0}h {workload_metrics?.commute_included_in_free_hours ? 'Free after commute' : 'Free before commute'}
                 </span>
               </div>
+            </div>
+
+            {/* Model & Data Freshness Footer */}
+            <div style={{
+              marginTop: '1.25rem', paddingTop: '0.85rem', borderTop: '1px solid rgba(255,255,255,0.07)',
+              display: 'flex', flexWrap: 'wrap', gap: '0.75rem 1.25rem', alignItems: 'center', fontSize: '0.73rem', color: 'var(--text-muted)',
+            }}>
+              <span>
+                Data freshness: <strong style={{ color: 'var(--on-surface-variant)' }}>{log_count || 0} study logs</strong>
+                {commute_status?.recorded_at ? ` · Commute updated ${commute_status.recorded_at}` : ''}
+                {(scoreModelInfo?.latest_run?.training_cutoff || scoreModelInfo?.training_cutoff)
+                  ? ` · Score model trained ${String(scoreModelInfo?.latest_run?.training_cutoff || scoreModelInfo?.training_cutoff).slice(0, 10)}`
+                  : ''}
+              </span>
+              {scoreModelInfo?.version && (
+                <span>
+                  Version: <strong style={{ color: 'var(--secondary-fixed)' }}>{scoreModelInfo.version}</strong>
+                </span>
+              )}
+              <Link to="/simulator" style={{ marginLeft: 'auto', color: 'var(--tertiary-fixed)', fontWeight: 600 }}>
+                Inspect models in Simulator →
+              </Link>
             </div>
           </div>
 
@@ -309,6 +376,11 @@ export default function DashboardPage() {
                 {log_count || 0} study sessions recorded
               </span>
             </div>
+          </div>
+
+          {/* ── 2b. Delayed Retention Quizzes ── */}
+          <div className="col-12">
+            <DelayedQuizPanel compact subjects={availableSubjects} defaultSubject={availableSubjects[0] || ''} />
           </div>
 
           {/* ── 3. Quiz score history ── */}

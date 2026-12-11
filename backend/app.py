@@ -1,15 +1,16 @@
 import os
 import json
+import importlib
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from werkzeug.utils import secure_filename
 from flask import Flask, jsonify, request, session
 from flask_cors import CORS
 from dotenv import load_dotenv
 
-from db import init_db, get_db, hash_password, check_password
+from db import init_db, get_db, hash_password, check_password, is_legacy_password_hash
 from models import (FATIGUE_FEATURES, predict_wearable_fatigue, calculate_workload_metrics, recommend_study_windows,
                     predict_subject_score, SCORE_CALIBRATION_MIN_SAMPLES)
 from rag_engine import (
@@ -314,10 +315,16 @@ def login():
 
     conn = get_db()
     user = conn.execute('SELECT * FROM users WHERE student_id = ?', (student_id,)).fetchone()
-    conn.close()
 
     if not user or not check_password(password, user['password_hash']):
+        conn.close()
         return jsonify({'error': 'Invalid student ID or password'}), 401
+
+    if is_legacy_password_hash(user['password_hash']):
+        upgraded_hash = hash_password(password)
+        conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (upgraded_hash, user['id']))
+        conn.commit()
+    conn.close()
 
     session['user_id'] = user['id']
     session['student_id'] = user['student_id']
@@ -337,9 +344,18 @@ def me():
         'authenticated': True,
         'student_id': user['student_id'],
         'id': user['id'],
+        'timezone': user['timezone'] or 'UTC',
+        'institution': user['institution'],
+        'semester': user['semester'],
         'home_location': user['home_location'],
         'college_location': user['college_location'],
-        'commute_tracking_opt_in': bool(user['commute_tracking_opt_in'])
+        'home_lat': user['home_lat'],
+        'home_lng': user['home_lng'],
+        'college_lat': user['college_lat'],
+        'college_lng': user['college_lng'],
+        'commute_tracking_opt_in': bool(user['commute_tracking_opt_in']),
+        'commute_paused': bool(user['commute_paused']),
+        'google_health_connected': bool(user['google_health_connected']),
     })
 
 # ── Dashboard & Meta Endpoints ─────────────────────────────────────
@@ -392,20 +408,111 @@ def dashboard_stats():
     if not user:
         return jsonify({'error': 'Unauthorized'}), 401
 
+    raw_limit = str(request.args.get('limit', '7')).strip().lower()
     conn = get_db()
-    quizzes = conn.execute(
-        'SELECT id, score, topic, subject, created_at FROM quiz_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 7',
-        (user['id'],)
-    ).fetchall()
+    if raw_limit == 'all':
+        quizzes = conn.execute(
+            'SELECT id, score, topic, subject, difficulty, is_delayed_retention, created_at FROM quiz_attempts WHERE user_id = ? ORDER BY id DESC',
+            (user['id'],)
+        ).fetchall()
+    else:
+        try:
+            limit_val = max(1, min(500, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit_val = 7
+        quizzes = conn.execute(
+            'SELECT id, score, topic, subject, difficulty, is_delayed_retention, created_at FROM quiz_attempts WHERE user_id = ? ORDER BY id DESC LIMIT ?',
+            (user['id'], limit_val)
+        ).fetchall()
     conn.close()
 
     quizzes = list(reversed(quizzes))
     if not quizzes:
-        return jsonify({'labels': [], 'scores': []})
+        return jsonify({'labels': [], 'scores': [], 'attempts': []})
 
     return jsonify({
         'labels': [f"{q['subject'] or 'Unclassified'} · {q['topic']}" for q in quizzes],
-        'scores': [round(float(q['score']), 1) for q in quizzes]
+        'scores': [round(float(q['score']), 1) for q in quizzes],
+        'attempts': [{
+            'id': q['id'],
+            'subject': q['subject'],
+            'topic': q['topic'],
+            'score': round(float(q['score']), 1),
+            'difficulty': q['difficulty'],
+            'is_delayed_retention': bool(q['is_delayed_retention']),
+            'created_at': q['created_at'],
+        } for q in quizzes],
+    })
+
+
+@app.route('/api/quiz-history', methods=['GET'])
+def quiz_history():
+    user = get_current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+
+    subject_filter = str(request.args.get('subject') or '').strip()
+    quiz_type = str(request.args.get('type') or 'all').strip().lower()
+    raw_limit = str(request.args.get('limit') or 'all').strip().lower()
+
+    where_clauses = ['qa.user_id = ?']
+    params = [user['id']]
+    if subject_filter:
+        where_clauses.append('qa.subject = ?')
+        params.append(subject_filter)
+    if quiz_type == 'delayed':
+        where_clauses.append('COALESCE(qa.is_delayed_retention, 0) = 1')
+    elif quiz_type == 'immediate':
+        where_clauses.append('COALESCE(qa.is_delayed_retention, 0) = 0')
+
+    limit_sql = ''
+    if raw_limit != 'all':
+        try:
+            limit_val = max(1, min(1000, int(raw_limit)))
+            limit_sql = ' LIMIT ?'
+            params.append(limit_val)
+        except (TypeError, ValueError):
+            pass
+
+    sql = f'''
+        SELECT qa.id, qa.subject, qa.topic, qa.score, qa.difficulty, qa.total_questions,
+               qa.is_delayed_retention, qa.delayed_schedule_id, qa.delay_interval_days,
+               qa.initial_score, qa.linked_study_id, qa.perceived_difficulty, qa.created_at,
+               COUNT(qq.id) AS stored_question_count
+        FROM quiz_attempts qa
+        LEFT JOIN quiz_questions qq ON qq.quiz_attempt_id = qa.id
+        WHERE {' AND '.join(where_clauses)}
+        GROUP BY qa.id
+        ORDER BY qa.id DESC{limit_sql}
+    '''
+
+    conn = get_db()
+    rows = conn.execute(sql, tuple(params)).fetchall()
+    conn.close()
+
+    items = [{
+        'id': row['id'],
+        'subject': row['subject'],
+        'topic': row['topic'],
+        'score': round(float(row['score']), 1),
+        'difficulty': row['difficulty'],
+        'total_questions': int(row['total_questions']),
+        'question_count': int(row['stored_question_count']) if row['stored_question_count'] else int(row['total_questions']),
+        'stored_question_count': int(row['stored_question_count'] or 0),
+        'is_delayed_retention': bool(row['is_delayed_retention']),
+        'delayed_schedule_id': row['delayed_schedule_id'],
+        'delay_interval_days': row['delay_interval_days'],
+        'initial_score': row['initial_score'],
+        'linked_study_id': row['linked_study_id'],
+        'perceived_difficulty': row['perceived_difficulty'],
+        'created_at': row['created_at'],
+    } for row in rows]
+
+    return jsonify({
+        'attempts': items,
+        'history': items,
+        'total': len(items),
+        'subjects': sorted({item['subject'] for item in items if item['subject']}),
     })
 
 # ── Timetable & Academic Calendar Ingestion (PRD Section 6.3 & 6.4) ─
@@ -608,7 +715,20 @@ def add_schedule_event(schedule_id):
                                   (schedule_id,)).fetchone()
         active_variant = active_row['schedule_variant'] if active_row else None
         variant = str((request.json or {}).get('variant') or active_variant or 'default')[:100]
-        confirmed = bool(schedule['is_active'] and variant == active_variant)
+        confirmed = bool(schedule['is_active'] and (variant == active_variant or active_variant is None))
+        if confirmed:
+            peers = [dict(row) for row in conn.execute(
+                'SELECT * FROM academic_events WHERE user_id = ? AND schedule_id = ? AND schedule_variant = ? AND is_confirmed = 1',
+                (user['id'], schedule_id, variant)
+            ).fetchall()]
+            candidate = {**event, 'schedule_variant': variant, 'is_confirmed': 1}
+            issues = schedule_conflicts([*peers, candidate])
+            if issues:
+                conn.rollback()
+                return jsonify({
+                    'error': 'This period conflicts with another period in the active schedule. Resolve the overlap before saving.',
+                    'issues': issues,
+                }), 400
         cur = conn.execute('''
             INSERT INTO academic_events
                 (user_id, title, subject, event_type, day_of_week, start_time, end_time, event_date,
@@ -787,7 +907,7 @@ def predict_instant():
         return jsonify({'error': 'Choose a subject for its personalized score model.'}), 400
     conn = get_db()
     attempts = [dict(r) for r in conn.execute(
-        'SELECT score, feature_snapshot FROM quiz_attempts WHERE user_id = ? AND subject = ? AND linked_study_id IS NOT NULL ORDER BY id',
+        'SELECT id, topic, created_at, score, feature_snapshot FROM quiz_attempts WHERE user_id = ? AND subject = ? AND linked_study_id IS NOT NULL AND COALESCE(is_delayed_retention, 0) = 0 ORDER BY id',
         (user['id'], subject)
     ).fetchall()]
     latest_session = conn.execute('''
@@ -796,7 +916,7 @@ def predict_instant():
     fatigue_estimate = get_fatigue_estimate(conn, user['id'])
     events = load_academic_events(conn, user['id'])
     commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
-    prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL', (user['id'], subject)).fetchone()['value']
+    prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL AND COALESCE(is_delayed_retention, 0) = 0', (user['id'], subject)).fetchone()['value']
     calibration = conn.execute('''
         SELECT COUNT(*) AS n, AVG(prediction_error) AS mean_error
         FROM score_predictions WHERE user_id = ? AND subject = ? AND actual_score IS NOT NULL
@@ -810,14 +930,19 @@ def predict_instant():
         return jsonify({'status': 'insufficient_data', 'score': None, 'training_samples': len(attempts),
                         'minimum_samples': 10, 'message': 'Log a study session for this subject before running a scenario.'})
     scenario = json.loads(data.get('feature_snapshot') or '{}') if isinstance(data.get('feature_snapshot'), str) else (data.get('feature_snapshot') or {})
-    duration = data.get('study_duration', latest_session['duration_min'] / 60)
-    difficulty_value = data.get('subject_difficulty', latest_session['subject_difficulty'])
-    if difficulty_value is None:
-        return jsonify({'status': 'insufficient_data', 'score': None, 'training_samples': len(attempts),
-                        'minimum_samples': 10, 'message': 'Add a subject difficulty rating to a study session before predicting.'})
-    scenario.update({'study_duration_hrs': float(duration),
-                     'study_hour': int(data.get('study_hour', datetime.now().hour)),
-                     'subject_difficulty': float(difficulty_value)})
+    try:
+        raw_duration = data.get('study_duration')
+        duration = float(raw_duration) if raw_duration not in (None, '') else float(latest_session['duration_min']) / 60.0
+        raw_difficulty = data.get('subject_difficulty')
+        if raw_difficulty in (None, ''):
+            raw_difficulty = latest_session['subject_difficulty']
+        difficulty_value = 3.0 if raw_difficulty in (None, '') else float(raw_difficulty)
+        study_hour = int(data.get('study_hour', datetime.now().hour))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Invalid study duration, study hour, or subject difficulty.'}), 400
+    scenario.update({'study_duration_hrs': duration,
+                     'study_hour': study_hour,
+                     'subject_difficulty': difficulty_value})
     scenario.setdefault('sleep_hours', latest_session['sleep_hours'])
     scenario.setdefault('sleep_quality', latest_session['sleep_quality'])
     scenario.setdefault('readiness_score', (100.0 * (4 - fatigue_estimate['fatigue_code']) / 4
@@ -828,6 +953,26 @@ def predict_instant():
     scenario.setdefault('prior_subject_score', sum(previous_scores) / len(previous_scores) if previous_scores else None)
     scenario.setdefault('prior_perceived_difficulty', float(prior_difficulty) if prior_difficulty is not None else None)
     result = predict_subject_score(attempts, scenario, calibration_bias, calibration_samples)
+    try:
+        from ml_registry import record_model_run
+        reg_status = 'active' if result.get('status') == 'personalized_subject_model' else 'insufficient_data'
+        record_model_run(
+            user_id=user['id'],
+            model_type='next_quiz_score',
+            subject=subject,
+            model_name=result.get('model_name') or 'Ridge',
+            version=result.get('model_version') or 'v1',
+            feature_schema_version=result.get('feature_schema_version') or 'v1',
+            training_samples=result.get('training_samples', len(attempts)),
+            training_cutoff=result.get('training_cutoff'),
+            metrics=result.get('evaluation_metrics'),
+            baseline_metrics=result.get('baseline_metrics'),
+            hyperparameters=result.get('hyperparameters'),
+            status=reg_status,
+            notes=result.get('message') or result.get('model_description'),
+        )
+    except Exception as exc:
+        app.logger.debug('Skipping model_registry logging in predict_instant: %s', exc)
     prediction_id = None
     if data.get('record_prediction') and result.get('status') == 'personalized_subject_model':
         conn = get_db()
@@ -837,14 +982,15 @@ def predict_instant():
                  training_samples, scenario_snapshot, model_name)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ''', (user['id'], subject, result['score'], result['raw_score'], result['bias_correction'],
-              result['training_samples'], json.dumps(scenario), 'Ridge-per-student-subject-v1'))
+              result['training_samples'], json.dumps(scenario),
+              result.get('model_name') or 'Ridge-per-student-subject-v1'))
         prediction_id = cur.lastrowid
         conn.commit()
         conn.close()
     return jsonify({
         **result, 'subject': subject, 'scenario': scenario,
-        'model': 'Per-student, per-subject Ridge regression',
-        'retrain_policy': 'Refit automatically on each request from all linked quiz attempts for this subject.',
+        'model': result.get('model', 'Per-student, per-subject Ridge regression'),
+        'retrain_policy': result.get('retrain_policy', 'Refit automatically on each request from all linked quiz attempts for this subject.'),
         'prediction_id': prediction_id,
         'calibration_minimum': SCORE_CALIBRATION_MIN_SAMPLES,
     })
@@ -875,6 +1021,16 @@ def retention_scenario():
     except (TypeError, ValueError):
         return jsonify({'error': 'Use a valid study time, duration, difficulty, and commute duration.'}), 400
 
+    raw_ref_date = data.get('reference_date')
+    if raw_ref_date:
+        try:
+            ref_date = date.fromisoformat(str(raw_ref_date)[:10])
+        except ValueError:
+            return jsonify({'error': 'reference_date must use YYYY-MM-DD format.'}), 400
+    else:
+        ref_date = date.today()
+    ref_date_iso = ref_date.isoformat()
+
     conn = get_db()
     events = load_academic_events(conn, user['id'])
     fatigue = get_fatigue_estimate(conn, user['id'])
@@ -884,14 +1040,14 @@ def retention_scenario():
     ).fetchone()
     if commute_duration is None and commute:
         commute_duration = float(commute['actual_duration_min'])
-    workload = calculate_workload_metrics(events, commute_duration_min=commute_duration)
+    workload = calculate_workload_metrics(events, reference_date=ref_date, commute_duration_min=commute_duration)
     expected_commute = float(commute['expected_duration_min']) if commute else None
     commute_deviation = commute_duration - expected_commute if commute_duration is not None and expected_commute is not None else None
 
     # Aggregate only real, trained subject models. Do not make up a score
     # component for subjects that have fewer than the model's minimum history.
     subject_rows = conn.execute(
-        'SELECT DISTINCT subject FROM quiz_attempts WHERE user_id = ? AND subject IS NOT NULL AND linked_study_id IS NOT NULL',
+        'SELECT DISTINCT subject FROM quiz_attempts WHERE user_id = ? AND subject IS NOT NULL AND linked_study_id IS NOT NULL AND COALESCE(is_delayed_retention, 0) = 0',
         (user['id'],)
     ).fetchall()
     subject_forecasts = []
@@ -900,34 +1056,47 @@ def retention_scenario():
     for subject_row in subject_rows:
         subject = subject_row['subject']
         attempts = [dict(row) for row in conn.execute(
-            'SELECT score, feature_snapshot FROM quiz_attempts WHERE user_id = ? AND subject = ? AND linked_study_id IS NOT NULL ORDER BY id',
+            'SELECT id, topic, created_at, score, feature_snapshot FROM quiz_attempts WHERE user_id = ? AND subject = ? AND linked_study_id IS NOT NULL AND COALESCE(is_delayed_retention, 0) = 0 ORDER BY id',
             (user['id'], subject)
         ).fetchall()]
         prior_scores = [float(row['score']) for row in attempts if row['score'] is not None]
         prior_difficulty = conn.execute(
-            'SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL',
+            'SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL AND COALESCE(is_delayed_retention, 0) = 0',
             (user['id'], subject)
         ).fetchone()['value']
-        session = conn.execute(
+        study_session_row = conn.execute(
             'SELECT sleep_hours, sleep_quality FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1',
             (user['id'], subject)
         ).fetchone()
+        calibration = conn.execute('''
+            SELECT COUNT(*) AS n, AVG(prediction_error) AS mean_error
+            FROM score_predictions WHERE user_id = ? AND subject = ? AND actual_score IS NOT NULL
+        ''', (user['id'], subject)).fetchone()
+        calibration_samples = int(calibration['n'] or 0)
+        calibration_bias = -float(calibration['mean_error'] or 0.0)
         scenario = {
             'study_duration_hrs': duration_hours,
             'study_hour': study_hour,
             'subject_difficulty': difficulty,
-            'sleep_hours': session['sleep_hours'] if session else None,
-            'sleep_quality': session['sleep_quality'] if session else None,
+            'sleep_hours': study_session_row['sleep_hours'] if study_session_row else None,
+            'sleep_quality': study_session_row['sleep_quality'] if study_session_row else None,
             'readiness_score': readiness_score,
             'workload_score': workload['workload_score'],
             'commute_deviation': commute_deviation,
             'prior_subject_score': sum(prior_scores) / len(prior_scores) if prior_scores else None,
             'prior_perceived_difficulty': float(prior_difficulty) if prior_difficulty is not None else None,
         }
-        prediction = predict_subject_score(attempts, scenario)
+        prediction = predict_subject_score(attempts, scenario, calibration_bias, calibration_samples)
         if prediction.get('status') == 'personalized_subject_model':
-            subject_forecasts.append({'subject': subject, 'score': prediction['score'],
-                                      'training_samples': prediction['training_samples']})
+            subject_forecasts.append({
+                'subject': subject,
+                'score': prediction['score'],
+                'raw_score': prediction.get('raw_score'),
+                'bias_correction': prediction.get('bias_correction', 0.0),
+                'calibration_applied': prediction.get('calibration_applied', False),
+                'training_samples': prediction['training_samples'],
+                'prediction_interval': prediction.get('prediction_interval'),
+            })
 
     conn.close()
 
@@ -947,14 +1116,42 @@ def retention_scenario():
     retention_index = (round(sum(components.values()) / 4.0, 1)
                        if len(components) == 4 else None)
     available_windows = recommend_study_windows(events)
-    start_hour = study_hour
     start_minute = study_hour * 60
     end_minute = start_minute + duration_hours * 60
-    conflicts = any(
-        start_minute < (int(event['end_time'].split(':')[0]) * 60 + int(event['end_time'].split(':')[1]))
-        and end_minute > (int(event['start_time'].split(':')[0]) * 60 + int(event['start_time'].split(':')[1]))
-        for event in events if event.get('start_time') and event.get('end_time') and event.get('event_type') == 'class'
-    )
+
+    def _event_active_on_ref_date(ev):
+        if ev.get('is_confirmed') is not None and not bool(ev.get('is_confirmed')):
+            return False
+        if str(ev.get('event_type') or '').lower() != 'class':
+            return False
+        valid_from = ev.get('valid_from')
+        valid_to = ev.get('valid_to')
+        if valid_from and str(valid_from)[:10] > ref_date_iso:
+            return False
+        if valid_to and str(valid_to)[:10] < ref_date_iso:
+            return False
+        event_date = ev.get('event_date')
+        if event_date:
+            return str(event_date)[:10] == ref_date_iso
+        try:
+            return int(ev.get('day_of_week')) == ref_date.weekday()
+        except (TypeError, ValueError):
+            return False
+
+    conflicts = False
+    for event in events:
+        if not _event_active_on_ref_date(event):
+            continue
+        if not event.get('start_time') or not event.get('end_time'):
+            continue
+        try:
+            ev_start = int(event['start_time'].split(':')[0]) * 60 + int(event['start_time'].split(':')[1])
+            ev_end = int(event['end_time'].split(':')[0]) * 60 + int(event['end_time'].split(':')[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if start_minute < ev_end and end_minute > ev_start:
+            conflicts = True
+            break
     return jsonify({
         'status': 'scenario_index' if retention_index is not None else 'insufficient_data',
         'retention_index': retention_index,
@@ -1160,17 +1357,26 @@ def delete_all_syllabuses():
     conn.commit()
     conn.close()
 
+    index_warnings = 0
     for item in items:
         if item['category'] == 'study_pdf':
-            delete_indexed_document(user['id'], item['filename'])
-        p = syllabus_path(item['filename'])
-        if os.path.exists(p):
             try:
+                delete_indexed_document(user['id'], item['filename'])
+            except Exception as exc:
+                index_warnings += 1
+                app.logger.warning('Could not remove Chroma chunks for %s: %s', item['filename'], exc)
+        try:
+            p = syllabus_path(item['filename'])
+            if os.path.exists(p):
                 os.remove(p)
-            except Exception:
-                pass
+        except Exception:
+            pass
 
-    return jsonify({'success': True, 'message': 'All study memory cleared'})
+    return jsonify({
+        'success': True,
+        'message': 'All study memory cleared' if not index_warnings else 'Study files cleared. Some vector index entries could not be confirmed removed.',
+        'index_cleanup_warning': bool(index_warnings),
+    })
 
 # ── Quiz Engine (PRD Section 6.6 & 6.8) ───────────────────────────
 @app.route('/api/generate-quiz', methods=['POST'])
@@ -1412,6 +1618,77 @@ def submit_quiz_score():
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (user['id'], topic, difficulty, score, total_q, linked_session_id, subject or None, feature_snapshot, perceived_difficulty))
         quiz_attempt_id = cur.lastrowid
+
+        saved_questions_count = 0
+        questions_payload = data.get('questions')
+        if isinstance(questions_payload, list):
+            for item in questions_payload:
+                if not isinstance(item, dict):
+                    continue
+                q_text = str(item.get('question') or item.get('question_text') or '').strip()
+                if not q_text:
+                    continue
+                options = item.get('options')
+                options_json = json.dumps(options) if options is not None else None
+                correct_ans = item.get('answer') if item.get('answer') is not None else item.get('correct_answer')
+                correct_ans = str(correct_ans).strip() if correct_ans is not None else None
+                user_ans = item.get('user_answer')
+                user_ans = str(user_ans).strip() if user_ans is not None else None
+                raw_is_correct = item.get('is_correct')
+                if raw_is_correct is not None:
+                    is_correct_val = 1 if bool(raw_is_correct) else 0
+                elif user_ans is not None and correct_ans is not None:
+                    is_correct_val = 1 if user_ans == correct_ans else 0
+                else:
+                    is_correct_val = None
+                explanation = item.get('explanation')
+                explanation = str(explanation).strip() if explanation is not None else None
+                source_passage = item.get('source') if item.get('source') is not None else item.get('source_passage')
+                source_passage = str(source_passage).strip() if source_passage is not None else None
+                raw_page = item.get('source_page')
+                try:
+                    source_page = int(raw_page) if raw_page not in (None, '') else None
+                except (TypeError, ValueError):
+                    source_page = None
+                conn.execute('''
+                    INSERT INTO quiz_questions
+                        (quiz_attempt_id, user_id, subject, topic, question_text, options_json,
+                         correct_answer, user_answer, is_correct, explanation, source_passage, source_page)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (
+                    quiz_attempt_id, user['id'], subject or None, topic, q_text, options_json,
+                    correct_ans, user_ans, is_correct_val, explanation, source_passage, source_page,
+                ))
+                saved_questions_count += 1
+
+        delayed_schedule_id = None
+        delayed_scheduled_for = None
+        raw_delayed_days = data.get('schedule_delayed_days')
+        if raw_delayed_days in (None, '', False) and data.get('schedule_delayed') is True:
+            raw_delayed_days = 3
+        if raw_delayed_days not in (None, '', False):
+            try:
+                delay_days = 3.0 if raw_delayed_days is True else float(raw_delayed_days)
+                if not 0 < delay_days <= 90:
+                    raise ValueError()
+            except (TypeError, ValueError):
+                raise ValueError('Delayed quiz interval must be between 1 and 90 days.')
+            scheduled_dt = datetime.now(timezone.utc) + timedelta(days=delay_days)
+            delayed_scheduled_for = scheduled_dt.strftime('%Y-%m-%d %H:%M:%S')
+            source_files = data.get('source_files') or data.get('selected_files') or []
+            if not isinstance(source_files, list):
+                source_files = []
+            sched_cur = conn.execute('''
+                INSERT INTO delayed_quiz_schedules
+                    (user_id, subject, topic, source_quiz_attempt_id, source_study_session_id,
+                     source_files_json, initial_score, interval_days, scheduled_for, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            ''', (
+                user['id'], subject or 'General', topic, quiz_attempt_id, linked_session_id,
+                json.dumps(source_files), score, delay_days, delayed_scheduled_for,
+            ))
+            delayed_schedule_id = sched_cur.lastrowid
+
         forecast_feedback = None
         if prediction_row:
             prediction_error = float(prediction_row['predicted_score']) - score
@@ -1447,10 +1724,45 @@ def submit_quiz_score():
         direction = 'overestimated' if forecast_feedback['prediction_error'] > 0 else 'underestimated' if forecast_feedback['prediction_error'] < 0 else 'matched'
         response_message += (f" Forecast comparison: {forecast_feedback['predicted_score']:.1f}% predicted, "
                              f"{score:.1f}% actual ({direction} by {forecast_feedback['absolute_error']:.1f} points).")
-    return jsonify({'success': True, 'new_score': score, 'linked_study_id': linked_session_id,
+    if delayed_schedule_id:
+        response_message += ' A delayed retention quiz has been scheduled.'
+    return jsonify({'success': True, 'quiz_attempt_id': quiz_attempt_id, 'new_score': score,
+                    'linked_study_id': linked_session_id,
                     'subject': subject or None,
+                    'saved_questions_count': saved_questions_count,
+                    'delayed_schedule_id': delayed_schedule_id,
+                    'delayed_scheduled_for': delayed_scheduled_for,
                     'forecast_feedback': forecast_feedback,
                     'message': response_message})
+
+
+def _register_blueprints(flask_app):
+    """Register core and modular feature blueprints cleanly."""
+    from routes_profile import profile_bp
+    from routes_activity import activity_bp
+
+    flask_app.register_blueprint(profile_bp)
+    flask_app.register_blueprint(activity_bp)
+
+    for module_name, attr_name in (
+        ('routes_retention', 'retention_bp'),
+        ('routes_meaning', 'meaning_bp'),
+        ('routes_commute', 'commute_bp'),
+    ):
+        try:
+            mod = importlib.import_module(module_name)
+            bp = getattr(mod, attr_name, None)
+            if bp is not None:
+                flask_app.register_blueprint(bp)
+        except ModuleNotFoundError as exc:
+            if exc.name == module_name:
+                flask_app.logger.info('Optional blueprint module %s not present yet; skipping.', module_name)
+            else:
+                raise
+
+
+_register_blueprints(app)
+
 
 if __name__ == '__main__':
     print("CogniSync Backend Server running on http://localhost:5000")
