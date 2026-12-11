@@ -1,34 +1,75 @@
 import os
+import re
+import hmac
 import sqlite3
 import hashlib
-from datetime import datetime, timedelta
+from werkzeug.security import generate_password_hash, check_password_hash
 
-DB_PATH = os.path.join(os.path.dirname(__file__), 'cognisync.db')
+DEFAULT_DB_PATH = os.path.join(os.path.dirname(__file__), 'cognisync.db')
+_INITIAL_DB_PATH = os.environ.get('COGNISYNC_DB_PATH') or DEFAULT_DB_PATH
+DB_PATH = _INITIAL_DB_PATH
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
+_LEGACY_SHA256_RE = re.compile(r'^[0-9a-fA-F]{64}$')
+
+
+def get_db_path() -> str:
+    """Resolve the active SQLite path, supporting both env override and DB_PATH monkeypatching."""
+    if DB_PATH != _INITIAL_DB_PATH:
+        return DB_PATH
+    return os.environ.get('COGNISYNC_DB_PATH') or DB_PATH
+
+
+def get_db(db_path: str = None):
+    path = db_path or get_db_path()
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     return conn
 
+
+def is_legacy_password_hash(hashed: str) -> bool:
+    return isinstance(hashed, str) and bool(_LEGACY_SHA256_RE.match(hashed))
+
+
 def hash_password(password: str) -> str:
-    return hashlib.sha256(password.encode('utf-8')).hexdigest()
+    return generate_password_hash(password)
+
 
 def check_password(password: str, hashed: str) -> bool:
-    return hash_password(password) == hashed
+    if not password or not hashed:
+        return False
+    if is_legacy_password_hash(hashed):
+        legacy_digest = hashlib.sha256(password.encode('utf-8')).hexdigest()
+        return hmac.compare_digest(legacy_digest, hashed.lower())
+    try:
+        return check_password_hash(hashed, password)
+    except ValueError:
+        return False
 
-def init_db():
-    conn = get_db()
+
+def init_db(db_path: str = None):
+    conn = get_db(db_path)
     cursor = conn.cursor()
-    
+
     # 1. Users table (pseudonymous student ID per PRD FR-AUTH-02)
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         student_id TEXT UNIQUE NOT NULL,
         password_hash TEXT NOT NULL,
+        timezone TEXT DEFAULT 'UTC',
+        institution TEXT,
+        semester TEXT,
         home_location TEXT,
         college_location TEXT,
+        home_lat REAL,
+        home_lng REAL,
+        college_lat REAL,
+        college_lng REAL,
         commute_tracking_opt_in INTEGER DEFAULT 0,
+        commute_paused INTEGER DEFAULT 0,
         google_health_connected INTEGER DEFAULT 0,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
@@ -36,7 +77,6 @@ def init_db():
 
     # 2. Study Sessions / In-app Activity & Confirmed Sessions (PRD Section 6.7)
     # Strictly NO mood, NO stress.
-    # Inputs: subject, topic, start_time, duration_min, is_confirmed
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS study_sessions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,7 +141,6 @@ def init_db():
     ''')
 
     # 4. Academic Timetable & Calendar Events (PRD Section 6.3 & 6.4)
-    # Uploaded via PDF or added/confirmed by student
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS academic_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -126,17 +165,22 @@ def init_db():
     ''')
 
     # 5. Commute Tracking Records (PRD Section 6.5)
-    # Android geofence detection + Google Maps comparison
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS commute_records (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
         trip_date TEXT NOT NULL,
         direction TEXT NOT NULL, -- home_to_college, college_to_home
-        expected_duration_min REAL NOT NULL, -- from Google Maps Routes API
-        actual_duration_min REAL NOT NULL,   -- detected by Android geofence
-        deviation_min REAL NOT NULL,         -- actual - expected
+        expected_duration_min REAL NOT NULL,
+        actual_duration_min REAL NOT NULL,
+        deviation_min REAL NOT NULL,
         is_confirmed INTEGER DEFAULT 1,
+        departure_time TEXT,
+        arrival_time TEXT,
+        provider TEXT DEFAULT 'manual',
+        confidence REAL,
+        idempotency_key TEXT,
+        route_metadata TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
@@ -156,6 +200,9 @@ def init_db():
         subject TEXT,
         feature_snapshot TEXT,
         perceived_difficulty REAL,
+        delayed_schedule_id INTEGER,
+        delay_interval_days REAL,
+        initial_score REAL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
@@ -214,13 +261,141 @@ def init_db():
     )
     ''')
 
+    # 8. In-app Study Activity Events (PRD Section 6.7)
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS study_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        event_type TEXT NOT NULL,
+        subject TEXT,
+        topic TEXT,
+        document_filename TEXT,
+        metadata_json TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+
+    # 9. Auto-captured Candidate Study Sessions awaiting confirmation
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS candidate_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        subject TEXT,
+        topic TEXT,
+        start_time TIMESTAMP NOT NULL,
+        end_time TIMESTAMP NOT NULL,
+        active_duration_min REAL NOT NULL DEFAULT 0,
+        idle_duration_min REAL NOT NULL DEFAULT 0,
+        event_count INTEGER NOT NULL DEFAULT 1,
+        status TEXT DEFAULT 'pending',
+        confirmed_session_id INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id),
+        FOREIGN KEY (confirmed_session_id) REFERENCES study_sessions(id)
+    )
+    ''')
+
+    # 10. Per-question Quiz Records (PRD Section 6.8)
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS quiz_questions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        quiz_attempt_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        subject TEXT,
+        topic TEXT,
+        question_text TEXT NOT NULL,
+        options_json TEXT,
+        correct_answer TEXT,
+        user_answer TEXT,
+        is_correct INTEGER,
+        explanation TEXT,
+        source_passage TEXT,
+        source_page INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (quiz_attempt_id) REFERENCES quiz_attempts(id),
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+
+    # 11. Student Content Accuracy Reports (summaries / quiz questions)
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS content_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        content_type TEXT NOT NULL,
+        subject TEXT,
+        topic TEXT,
+        reference_id TEXT,
+        content_excerpt TEXT,
+        reason TEXT NOT NULL,
+        details TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+
+    # 12. Delayed Retention Quiz Schedules (PRD Section 6.9)
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS delayed_quiz_schedules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        source_quiz_attempt_id INTEGER,
+        source_study_session_id INTEGER,
+        source_files_json TEXT,
+        initial_score REAL,
+        interval_days REAL NOT NULL,
+        scheduled_for TIMESTAMP NOT NULL,
+        status TEXT DEFAULT 'pending',
+        completed_attempt_id INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        completed_at TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id),
+        FOREIGN KEY (source_quiz_attempt_id) REFERENCES quiz_attempts(id),
+        FOREIGN KEY (source_study_session_id) REFERENCES study_sessions(id),
+        FOREIGN KEY (completed_attempt_id) REFERENCES quiz_attempts(id)
+    )
+    ''')
+
+    # 13. Model Registry & Evaluation Audit Log (PRD Section 6.10 & 6.12)
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS model_registry (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        model_type TEXT NOT NULL,
+        subject TEXT,
+        model_name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        feature_schema_version TEXT,
+        training_samples INTEGER,
+        training_cutoff TIMESTAMP,
+        metrics_json TEXT,
+        baseline_metrics_json TEXT,
+        hyperparameters_json TEXT,
+        status TEXT NOT NULL,
+        notes TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+
     # Upgrade databases created by earlier CogniSync versions in place.
     # CREATE TABLE IF NOT EXISTS does not add columns to an existing table.
     required_columns = {
         'users': {
+            'timezone': "TEXT DEFAULT 'UTC'",
+            'institution': 'TEXT',
+            'semester': 'TEXT',
             'home_location': 'TEXT',
             'college_location': 'TEXT',
+            'home_lat': 'REAL',
+            'home_lng': 'REAL',
+            'college_lat': 'REAL',
+            'college_lng': 'REAL',
             'commute_tracking_opt_in': 'INTEGER DEFAULT 0',
+            'commute_paused': 'INTEGER DEFAULT 0',
             'google_health_connected': 'INTEGER DEFAULT 0',
         },
         'academic_events': {
@@ -233,12 +408,23 @@ def init_db():
             'extraction_confidence': 'REAL',
             'extraction_notes': 'TEXT',
         },
+        'commute_records': {
+            'departure_time': 'TEXT',
+            'arrival_time': 'TEXT',
+            'provider': "TEXT DEFAULT 'manual'",
+            'confidence': 'REAL',
+            'idempotency_key': 'TEXT',
+            'route_metadata': 'TEXT',
+        },
         'quiz_attempts': {
             'is_delayed_retention': 'INTEGER DEFAULT 0',
             'linked_study_id': 'INTEGER',
             'subject': 'TEXT',
             'feature_snapshot': 'TEXT',
             'perceived_difficulty': 'REAL',
+            'delayed_schedule_id': 'INTEGER',
+            'delay_interval_days': 'REAL',
+            'initial_score': 'REAL',
         },
         'syllabuses': {
             'category': "TEXT DEFAULT 'syllabus'",
@@ -269,8 +455,22 @@ def init_db():
             if column not in existing:
                 cursor.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
 
+    # Indexes (created after in-place column migrations)
+    cursor.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_commute_user_idempotency '
+        'ON commute_records(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL'
+    )
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_study_events_user_created ON study_events(user_id, created_at)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_candidate_sessions_user_status ON candidate_sessions(user_id, status, end_time)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_quiz_questions_user_subject_topic ON quiz_questions(user_id, subject, topic)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_quiz_questions_attempt ON quiz_questions(quiz_attempt_id)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_content_reports_user ON content_reports(user_id, created_at)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_delayed_quiz_schedules_user_status ON delayed_quiz_schedules(user_id, status, scheduled_for)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_model_registry_user_type_subject ON model_registry(user_id, model_type, subject, id)')
+
     conn.commit()
     conn.close()
+
 
 if __name__ == '__main__':
     init_db()

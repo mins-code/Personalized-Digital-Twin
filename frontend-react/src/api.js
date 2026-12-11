@@ -25,8 +25,24 @@ export const logoutUser = () => api.get('/logout');
 export const getCurrentUser = () => api.get('/api/me');
 
 /* ── Dashboard & Context ────────────────────────────────── */
-export const getDashboardStats = () => api.get('/api/dashboard-stats');
+export const getDashboardStats = (params = {}) => api.get('/api/dashboard-stats', { params });
 export const getDashboardMeta = () => api.get('/api/dashboard-meta');
+export const getQuizHistory = (params = {}) => api.get('/api/quiz-history', { params });
+export const getModelStatus = (params = {}) => api.get('/api/model-status', { params });
+
+/* ── Profile, Privacy & Data Portability ────────────────── */
+export const getProfile = () => api.get('/api/profile');
+export const updateProfile = (data) => api.put('/api/profile', data);
+export const exportUserData = () => api.get('/api/export-data');
+export const deleteUserAccount = () => api.delete('/api/account');
+
+/* ── In-App Activity Capture & Content Reports ──────────── */
+export const logStudyEvent = (event) => api.post('/api/study-events', event);
+export const getCandidateSessions = () => api.get('/api/candidate-sessions');
+export const confirmCandidateSession = (id, data = {}) => api.post(`/api/candidate-sessions/${id}/confirm`, data);
+export const dismissCandidateSession = (id) => api.post(`/api/candidate-sessions/${id}/dismiss`);
+export const submitContentReport = (report) => api.post('/api/content-reports', report);
+export const listContentReports = () => api.get('/api/content-reports');
 
 /* ── Timetable & Academic Calendar ──────────────────────── */
 export const getAcademicEvents = () => api.get('/api/academic-events');
@@ -52,6 +68,13 @@ export const uploadSchedulePDF = (file, category, options = {}) => {
 /* ── Commute Tracking ───────────────────────────────────── */
 export const getCommuteRecords = () => api.get('/api/commute');
 export const addCommuteRecord = (data) => api.post('/api/commute', data);
+export const updateCommuteRecord = (id, data) => api.put(`/api/commute/${id}`, data);
+export const deleteCommuteRecord = (id) => api.delete(`/api/commute/${id}`);
+export const geocodeLocation = (query) => api.get('/api/commute/geocode', { params: { q: query } });
+export const getCommuteLocations = () => api.get('/api/commute/locations');
+export const saveCommuteLocations = (data) => api.post('/api/commute/locations', data);
+export const estimateCommuteRoute = (data) => api.post('/api/commute/estimate', data);
+export const sendCommuteEvent = (data) => api.post('/api/commute/event', data);
 
 /* ── In-App Study Sessions ──────────────────────────────── */
 export const getStudySessions = () => api.get('/api/study-sessions');
@@ -89,5 +112,17 @@ export const summarizeMaterial = (selected_files, topic = '', subject = '') =>
   api.post('/api/summarize-material', { selected_files, topic, subject });
 
 export const submitQuizScore = (payload) => api.post('/api/submit-quiz-score', payload);
+
+/* ── Delayed Retention Quizzes & Forecasting ────────────── */
+export const getDelayedQuizzes = () => api.get('/api/delayed-quizzes');
+export const scheduleDelayedQuiz = (data) => api.post('/api/delayed-quizzes', data);
+export const dismissDelayedQuiz = (id, data = {}) => api.post(`/api/delayed-quizzes/${id}/dismiss`, data);
+export const generateDelayedQuiz = (id, data = {}) => api.post(`/api/delayed-quizzes/${id}/generate`, data);
+export const submitDelayedQuiz = (id, payload) => api.post(`/api/delayed-quizzes/${id}/submit`, payload);
+export const predictDelayedRetention = (data) => api.post('/api/predict-delayed-retention', data);
+
+/* ── Textbook Meaning-Preservation Checker ──────────────── */
+export const checkMeaning = (data) => api.post('/api/check-meaning', data);
+export const reviseSimplification = (data) => api.post('/api/revise-simplification', data);
 
 export default api;
