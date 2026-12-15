@@ -205,7 +205,15 @@ def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
                 delete_indexed_document(user_id, stored_filename)
             except Exception:
                 pass
-        if stored_filename and not record_created:
+        if record_created:
+            # A saved but unindexed PDF would show in the library yet give quizzes no passages.
+            conn = get_db()
+            try:
+                conn.execute('DELETE FROM syllabuses WHERE user_id = ? AND filename = ?', (user_id, stored_filename))
+                conn.commit()
+            finally:
+                conn.close()
+        if stored_filename:
             try:
                 os.remove(syllabus_path(stored_filename))
             except OSError:
@@ -326,8 +334,16 @@ def dashboard_meta():
     if not user:
         return jsonify({'error': 'Unauthorized'}), 401
 
+    try:
+        window_days = min(7, max(1, int(request.args.get('window_days', 1))))
+        view_date = date.fromisoformat(request.args.get('date') or date.today().isoformat())
+    except ValueError:
+        return jsonify({'error': 'date must be YYYY-MM-DD and window_days a whole number.'}), 400
+    if not date.today() <= view_date <= date.today() + timedelta(days=13):
+        return jsonify({'error': 'date must be within the next two weeks.'}), 400
+
     conn = get_db()
-    # 1. Fetch academic events & compute workload
+    # 1. Fetch academic events & compute workload for the viewed day
     events_list = load_academic_events(conn, user['id'])
 
     # 2. Fetch latest commute record
@@ -338,16 +354,14 @@ def dashboard_meta():
     commute_dict = dict(commute) if commute else {}
     one_way = float(commute['actual_duration_min']) if commute else None
     workload = calculate_workload_metrics(
-        events_list, commute_duration_min=one_way * DEFAULT_COMMUTE_TRIPS_PER_DAY if one_way is not None else None)
-    try:
-        window_days = min(7, max(1, int(request.args.get('window_days', 1))))
-    except ValueError:
-        window_days = 1
+        events_list, reference_date=view_date,
+        commute_duration_min=one_way * DEFAULT_COMMUTE_TRIPS_PER_DAY if one_way is not None else None)
 
     fatigue_estimate = get_fatigue_estimate(conn, user['id'])
 
     # 5. Study Time Recommendation Engine (PRD Section 6.11)
-    recommended_windows = recommend_study_windows(events_list, days=window_days, commute_one_way_min=one_way)
+    recommended_windows = recommend_study_windows(events_list, reference_date=view_date, days=window_days,
+                                                  commute_one_way_min=one_way)
     best_time = recommended_windows[0]['start_time'] if recommended_windows else None
     shown_windows, per_day = [], {}
     for window in recommended_windows:  # first 4 windows of each day
@@ -371,6 +385,7 @@ def dashboard_meta():
         'workload_metrics': workload,
         'commute_status': commute_dict,
         'window_days': window_days,
+        'view_date': view_date.isoformat(),
         'recommended_windows': shown_windows
     })
 
@@ -920,7 +935,8 @@ def predict_instant():
     scenario['context_meta'] = context_meta
     try:
         from ml_registry import record_model_run
-        reg_status = 'active' if result.get('status') == 'personalized_subject_model' else 'insufficient_data'
+        reg_status = {'personalized_subject_model': 'active', 'model_error': 'failed'}.get(
+            result.get('status'), 'insufficient_data')
         record_model_run(
             user_id=user['id'],
             model_type='next_quiz_score',

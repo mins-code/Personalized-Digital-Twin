@@ -518,11 +518,24 @@ def predict_subject_score(
             best_mae = c_mae
             best_rmse = c_rmse
 
-    model, best_hyperparams = _build_candidate_pipeline(best_name)
-    model.fit(X, y)
-
     x_scenario = np.asarray([[_to_float_or_nan(scenario.get(k)) for k in SCORE_FEATURES]], dtype=float)
-    raw_score = max(0.0, min(100.0, float(model.predict(x_scenario)[0])))
+    try:
+        model, best_hyperparams = _build_candidate_pipeline(best_name)
+        model.fit(X, y)
+        raw_score = max(0.0, min(100.0, float(model.predict(x_scenario)[0])))
+    except Exception as exc:
+        # Nothing is persisted between requests, so a failed fit leaves no broken model behind;
+        # the caller records the failure and the next request refits from scratch.
+        return {
+            "status": "model_error",
+            "score": None,
+            "training_samples": n,
+            "minimum_samples": SCORE_MIN_SAMPLES,
+            **model_info,
+            "model_name": best_name,
+            "baseline_metrics": baseline_metrics,
+            "message": f"The {best_name} score model could not be trained on this history: {exc}",
+        }
     applied_bias = float(calibration_bias) if calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES else 0.0
     score = max(0.0, min(100.0, raw_score + applied_bias))
 

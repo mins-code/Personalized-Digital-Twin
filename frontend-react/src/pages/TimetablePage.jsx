@@ -20,9 +20,9 @@ function PeriodEditor({ event, onChange, onSave, onDelete, saving }) {
     <td><input className="ghost-input" value={event.title || ''} onChange={e => onChange('title', e.target.value)} aria-label="Event or course name" /></td>
     <td><input className="ghost-input" value={event.subject || ''} onChange={e => onChange('subject', e.target.value)} aria-label="Subject" /></td>
     <td>{event.event_type === 'class'
-      ? <select className="ghost-select" value={event.day_of_week ?? ''} onChange={e => onChange('day_of_week', e.target.value)}><option value="">Choose day</option>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select>
+      ? <select className="ghost-select" aria-label="Day of week" value={event.day_of_week ?? ''} onChange={e => onChange('day_of_week', e.target.value)}><option value="">Choose day</option>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select>
       : <input className="ghost-input" type="date" value={event.event_date || ''} onChange={e => onChange('event_date', e.target.value)} aria-label="Event date" />}</td>
-    <td><select className="ghost-select" value={event.event_type || 'class'} onChange={e => onChange('event_type', e.target.value)}>{EVENT_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
+    <td><select className="ghost-select" aria-label="Event type" value={event.event_type || 'class'} onChange={e => onChange('event_type', e.target.value)}>{EVENT_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
     <td><input className="ghost-input" type="time" value={event.start_time || ''} onChange={e => onChange('start_time', e.target.value)} aria-label="Start time" /></td>
     <td><input className="ghost-input" type="time" value={event.end_time || ''} onChange={e => onChange('end_time', e.target.value)} aria-label="End time" /></td>
     <td><span title={event.extraction_notes || ''} style={{ color: (event.extraction_confidence ?? 1) < .65 ? '#fbbf24' : 'var(--text-muted)', fontSize: '.72rem' }}>
@@ -229,7 +229,7 @@ export default function TimetablePage() {
                 : 'No confirmed schedule. Drafts do not affect workload.'}
             </p>
           </div>
-          <select className="ghost-select" value={selectedId} onChange={event => {
+          <select className="ghost-select" aria-label="Schedule to review" value={selectedId} onChange={event => {
             const next = data.schedules.find(item => String(item.id) === event.target.value);
             if (next) {
               setCategory(next.category);

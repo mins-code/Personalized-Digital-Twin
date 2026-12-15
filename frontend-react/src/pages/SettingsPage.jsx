@@ -171,7 +171,7 @@ export default function SettingsPage() {
               )}
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '1rem' }}>
               <div>
                 <label className="label-sm" htmlFor="settings-timezone" style={{ marginBottom: '0.35rem' }}>Timezone</label>
                 <select

@@ -49,6 +49,10 @@ def provider_info() -> Dict[str, Dict[str, Any]]:
         "mock": {"available": mock_enabled(),
                  "label": "Demo wearable (generated data)",
                  "note": "Deterministic sample data for development. Set COGNISYNC_HEALTH_MOCK=1 to enable."},
+        "health_connect": {"available": True, "push": True,
+                           "label": "Android Health Connect (via the CogniSync phone app)",
+                           "note": "The phone app reads Health Connect and sends each day to /api/health/push; "
+                                   "the server computes the fatigue inputs. Works with any band whose app writes to Health Connect."},
         "google": {"available": False,
                    "label": "Google Health",
                    "note": "Not implemented yet: needs the Google Health API proof of concept, OAuth client and scope review."},
@@ -71,6 +75,8 @@ def fetch_daily_records(provider: str, user_id: int, start: date, end: date) -> 
     Missing measurements are None, never zero, and a day without data is absent.
     """
     check_available(provider)
+    if provider_info()[provider].get("push"):
+        raise HealthProviderError("This source is sent from the phone app; there is nothing for the server to fetch.", 409)
     records = []
     day = start
     while day <= end:

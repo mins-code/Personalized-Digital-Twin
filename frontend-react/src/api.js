@@ -26,7 +26,7 @@ export const getCurrentUser = () => api.get('/api/me');
 
 /* ── Dashboard & Context ────────────────────────────────── */
 export const getDashboardStats = (params = {}) => api.get('/api/dashboard-stats', { params });
-export const getDashboardMeta = () => api.get('/api/dashboard-meta');
+export const getDashboardMeta = (params = {}) => api.get('/api/dashboard-meta', { params });
 export const getQuizHistory = (params = {}) => api.get('/api/quiz-history', { params });
 export const getModelStatus = (params = {}) => api.get('/api/model-status', { params });
 

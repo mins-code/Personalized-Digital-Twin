@@ -41,3 +41,19 @@ def test_dashboard_window_days_param(auth_client):
     assert one["window_days"] == 1 and len({w["date"] for w in one["recommended_windows"]}) == 1
     assert week["window_days"] == 7 and len({w["date"] for w in week["recommended_windows"]}) == 7
     assert clamped["window_days"] == 7
+
+
+def test_dashboard_future_date_view(auth_client):
+    from datetime import date, timedelta
+    auth_client.post("/api/academic-events", json={
+        "title": "Lecture", "subject": "Algorithms", "event_type": "class",
+        "day_of_week": (date.today() + timedelta(days=1)).weekday(), "start_time": "09:00", "end_time": "11:00"})
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    today_view = auth_client.get("/api/dashboard-meta").get_json()
+    tomorrow_view = auth_client.get(f"/api/dashboard-meta?date={tomorrow}").get_json()
+    assert tomorrow_view["view_date"] == tomorrow
+    assert tomorrow_view["workload_metrics"]["class_hours_day"] == 2.0
+    assert today_view["workload_metrics"]["class_hours_day"] == 0
+    assert {w["date"] for w in tomorrow_view["recommended_windows"]} == {tomorrow}
+    assert auth_client.get("/api/dashboard-meta?date=2000-01-01").status_code == 400
+    assert auth_client.get("/api/dashboard-meta?date=soon").status_code == 400

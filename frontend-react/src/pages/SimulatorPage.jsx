@@ -55,7 +55,7 @@ function AttributionBars({ attributions, method, note }) {
           const isPositive = contrib >= 0;
           return (
             <div key={item.feature} style={{
-              display: 'grid', gridTemplateColumns: 'minmax(130px, 1.2fr) minmax(130px, 1.8fr) 72px',
+              display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1.8fr) 72px',
               gap: '0.65rem', alignItems: 'center', fontSize: '0.8rem',
             }}>
               <div style={{ overflow: 'hidden' }}>
@@ -309,7 +309,7 @@ export default function SimulatorPage() {
           )}
         </header>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(205px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(205px, 100%), 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
           <div className="glass-panel" style={{ padding: '1rem' }}>
             <span className="label-sm">Wearable fatigue estimate</span>
             <p style={{ marginTop: '.5rem', color: 'var(--on-surface-variant)' }}>{fatigue.fatigue_label || fatigue.message || 'No estimate available'}</p>
@@ -376,10 +376,10 @@ export default function SimulatorPage() {
         </section>
 
         {/* Controls + Next-Quiz Score Forecast */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '1.25rem', alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(290px, 100%), 1fr))', gap: '1.25rem', alignItems: 'start' }}>
           <section className="glass-panel" style={{ padding: '1.5rem' }}>
-            <label className="label-sm">Subject</label>
-            <select className="ghost-select" value={subject} onChange={e => setSubject(e.target.value)}>
+            <label className="label-sm" htmlFor="sim-subject">Subject</label>
+            <select id="sim-subject" className="ghost-select" value={subject} onChange={e => setSubject(e.target.value)}>
               <option value="">Choose a classified subject</option>
               {subjects.map(s => <option key={s} value={s}>{s}</option>)}
             </select>
@@ -443,6 +443,12 @@ export default function SimulatorPage() {
             {result?.status === 'insufficient_data' && (
               <p style={{ color: 'var(--on-surface-variant)' }}>
                 {result.message} ({result.training_samples}/{result.minimum_samples})
+              </p>
+            )}
+
+            {result?.status === 'model_error' && (
+              <p role="alert" style={{ color: '#fbbf24' }}>
+                {result.message} No forecast was saved; it will retry on your next request.
               </p>
             )}
 
@@ -597,8 +603,8 @@ export default function SimulatorPage() {
           )}
 
           {!delayedLoading && delayedResult?.status === 'delayed_retention_model' && delayedScore != null && (
-            <div style={{ display: 'grid', gap: '1.1rem' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.9rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1.1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(210px, 100%), 1fr))', gap: '0.9rem' }}>
                 <div style={{ padding: '1rem', borderRadius: 10, background: 'rgba(191,205,143,0.08)', border: '1px solid rgba(219,233,169,0.22)' }}>
                   <span className="label-sm">Forecast at Day {delayDays}</span>
                   <div style={{ fontSize: '2rem', fontWeight: 700, color: 'var(--secondary-fixed)', marginTop: '0.3rem', lineHeight: 1.1 }}>
@@ -638,7 +644,7 @@ export default function SimulatorPage() {
               {delayedResult.interval_curve?.length > 0 && (
                 <div>
                   <span className="label-sm" style={{ marginBottom: '0.45rem' }}>RETENTION CURVE ACROSS DELAY INTERVALS</span>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.6rem' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(120px, 100%), 1fr))', gap: '0.6rem' }}>
                     {delayedResult.interval_curve.map(pt => (
                       <button
                         key={pt.interval_days}

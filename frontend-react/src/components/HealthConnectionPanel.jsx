@@ -37,6 +37,8 @@ export default function HealthConnectionPanel() {
 
   const mock = status.providers?.mock;
   const google = status.providers?.google;
+  const healthConnect = status.providers?.health_connect;
+  const isPush = Boolean(status.providers?.[status.provider]?.push);
   const coverage = status.latest_features_available?.length ?? 0;
   const total = coverage + (status.latest_features_missing?.length ?? 0);
 
@@ -47,9 +49,10 @@ export default function HealthConnectionPanel() {
         {status.connected ? (
           <p className="text-xs text-on-surface-variant">
             {status.is_mock ? 'Demo wearable (generated sample data, not real measurements). ' : ''}
+            {isPush ? 'Data arrives from the CogniSync phone app via Health Connect. ' : ''}
             {status.record_count} daily records
             {status.latest_record_date ? `, latest ${status.latest_record_date} (${coverage}/${total} fatigue inputs present)` : ''}.
-            {' '}Last sync: {status.last_sync_at ? new Date(status.last_sync_at).toLocaleString() : 'never'}
+            {' '}{isPush ? 'Last received' : 'Last sync'}: {status.last_sync_at ? new Date(status.last_sync_at).toLocaleString() : 'never'}
             {status.last_sync_status && status.last_sync_status !== 'ok' ? ` (${status.last_sync_status})` : ''}.
           </p>
         ) : (
@@ -62,21 +65,31 @@ export default function HealthConnectionPanel() {
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {status.connected ? (
             <>
-              <button type="button" className="secondary-button" disabled={busy}
-                onClick={() => run(() => syncHealth(14), (d) => `Synced ${d.records_returned} days (${d.inserted} new, ${d.updated} updated).`)}>
-                {busy ? 'Working…' : 'Sync last 14 days'}
-              </button>
+              {!isPush && (
+                <button type="button" className="secondary-button" disabled={busy}
+                  onClick={() => run(() => syncHealth(14), (d) => `Synced ${d.records_returned} days (${d.inserted} new, ${d.updated} updated).`)}>
+                  {busy ? 'Working…' : 'Sync last 14 days'}
+                </button>
+              )}
               <button type="button" className="secondary-button" disabled={busy} onClick={onDisconnect}>
                 Disconnect &amp; delete imported data
               </button>
             </>
           ) : (
-            mock?.available && (
-              <button type="button" className="secondary-button" disabled={busy}
-                onClick={() => run(() => connectHealth('mock'), () => 'Demo wearable connected. Run a sync to import data.')}>
-                Connect demo wearable
-              </button>
-            )
+            <>
+              {healthConnect?.available && (
+                <button type="button" className="secondary-button" disabled={busy}
+                  onClick={() => run(() => connectHealth('health_connect'), () => 'Health Connect enabled. Data will appear once the phone app sends it.')}>
+                  Use Health Connect (Android)
+                </button>
+              )}
+              {mock?.available && (
+                <button type="button" className="secondary-button" disabled={busy}
+                  onClick={() => run(() => connectHealth('mock'), () => 'Demo wearable connected. Run a sync to import data.')}>
+                  Connect demo wearable
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
