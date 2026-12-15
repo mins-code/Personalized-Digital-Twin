@@ -119,6 +119,9 @@ def init_db(db_path: str = None):
         hr_high_intensity_frac REAL,
         hr_temporal_consistency REAL,
         fitbit_wear_fraction REAL,
+        source TEXT DEFAULT 'wearable', -- provider key ('mock', 'google') or legacy 'wearable'
+        provider_record_id TEXT, -- provider's id, used to deduplicate re-syncs
+        synced_at TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id)
     )
@@ -397,6 +400,10 @@ def init_db(db_path: str = None):
             'commute_tracking_opt_in': 'INTEGER DEFAULT 0',
             'commute_paused': 'INTEGER DEFAULT 0',
             'google_health_connected': 'INTEGER DEFAULT 0',
+            'health_provider': 'TEXT',
+            'health_connected_at': 'TEXT',
+            'health_last_sync_at': 'TEXT',
+            'health_last_sync_status': 'TEXT',
         },
         'academic_events': {
             'subject': 'TEXT',
@@ -447,6 +454,9 @@ def init_db(db_path: str = None):
             'hr_high_intensity_frac': 'REAL',
             'hr_temporal_consistency': 'REAL',
             'fitbit_wear_fraction': 'REAL',
+            'source': "TEXT DEFAULT 'wearable'",
+            'provider_record_id': 'TEXT',
+            'synced_at': 'TEXT',
         },
     }
     for table, columns in required_columns.items():
@@ -459,6 +469,11 @@ def init_db(db_path: str = None):
     cursor.execute(
         'CREATE UNIQUE INDEX IF NOT EXISTS idx_commute_user_idempotency '
         'ON commute_records(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL'
+    )
+    # NULL provider ids (legacy/manual rows) never collide in a SQLite unique index.
+    cursor.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_health_records_provider '
+        'ON health_records(user_id, source, provider_record_id)'
     )
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_study_events_user_created ON study_events(user_id, created_at)')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_candidate_sessions_user_status ON candidate_sessions(user_id, status, end_time)')

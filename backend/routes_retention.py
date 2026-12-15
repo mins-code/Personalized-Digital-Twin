@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from flask import Blueprint, current_app, jsonify, request, session
 
 from db import get_db
+from context_builder import (build_score_context, get_fatigue_estimate as _get_fatigue_estimate,
+                             load_academic_events as _load_active_academic_events)
 from ml_registry import (
     get_latest_model_status,
     list_model_versions,
@@ -21,7 +23,6 @@ from models import (
     DELAYED_FEATURE_SCHEMA_VERSION,
     DELAYED_MODEL_VERSION,
     DELAYED_RETENTION_MIN_SAMPLES,
-    FATIGUE_FEATURES,
     FATIGUE_MODEL_PATH,
     SCORE_CALIBRATION_MIN_SAMPLES,
     SCORE_FEATURE_SCHEMA_VERSION,
@@ -30,7 +31,6 @@ from models import (
     _load_fatigue_model,
     calculate_workload_metrics,
     predict_delayed_retention,
-    predict_wearable_fatigue,
 )
 import rag_engine
 
@@ -80,48 +80,6 @@ def _parse_datetime(value: Any) -> Optional[datetime]:
         except ValueError:
             continue
     return None
-
-
-def _quiz_difficulty_level(value: Any) -> float:
-    return {"easy": 1.0, "medium": 3.0, "hard": 5.0}.get(str(value or "").strip().lower(), 3.0)
-
-
-def _load_active_academic_events(conn, user_id: int) -> List[Dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT e.*, s.effective_from AS valid_from, s.effective_to AS valid_to,
-               s.category AS schedule_category, s.is_active AS schedule_active
-        FROM academic_events e
-        LEFT JOIN academic_schedules s ON s.id = e.schedule_id
-        WHERE e.user_id = ? AND e.is_confirmed = 1
-          AND (e.schedule_id IS NULL OR s.is_active = 1)
-        ORDER BY e.event_date, e.day_of_week, e.start_time, e.id
-        """,
-        (user_id,),
-    ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def _get_fatigue_estimate(conn, user_id: int) -> Dict[str, Any]:
-    columns = ", ".join(FATIGUE_FEATURES)
-    row = conn.execute(
-        f"SELECT record_date, {columns} FROM health_records WHERE user_id = ? ORDER BY record_date DESC, id DESC LIMIT 1",
-        (user_id,),
-    ).fetchone()
-    features = {name: (row[name] if row else None) for name in FATIGUE_FEATURES}
-    sources = {name: "wearable" for name, value in features.items() if value is not None}
-    record_date = row["record_date"] if row else None
-    if features["sleep_duration_min"] is None:
-        manual_sleep = conn.execute(
-            "SELECT sleep_hours, date(start_time) AS record_date FROM study_sessions "
-            "WHERE user_id = ? AND sleep_hours IS NOT NULL ORDER BY start_time DESC, id DESC LIMIT 1",
-            (user_id,),
-        ).fetchone()
-        if manual_sleep:
-            features["sleep_duration_min"] = float(manual_sleep["sleep_hours"]) * 60.0
-            sources["sleep_duration_min"] = "manual sleep duration"
-            record_date = manual_sleep["record_date"]
-    return predict_wearable_fatigue(features, sources, record_date)
 
 
 def _syllabus_path(stored_path: str) -> str:
@@ -678,51 +636,12 @@ def submit_delayed_quiz(schedule_id: int):
             if study_session is not None:
                 linked_study_id = study_session["id"]
 
-        events = _load_active_academic_events(conn, user["id"])
-        workload = calculate_workload_metrics(events)
-        fatigue_estimate = _get_fatigue_estimate(conn, user["id"])
-        readiness_score = (
-            100.0 * (4 - fatigue_estimate["fatigue_code"]) / 4.0
-            if fatigue_estimate.get("fatigue_code") is not None
-            else None
-        )
-        commute = conn.execute(
-            "SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1",
-            (user["id"],),
-        ).fetchone()
-        prior = conn.execute(
-            "SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?",
-            (user["id"], subject),
-        ).fetchone()["score"]
-        prior_diff = conn.execute(
-            "SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts "
-            "WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL",
-            (user["id"], subject),
-        ).fetchone()["value"]
-
-        study_duration_hrs = (
-            float(study_session["duration_min"]) / 60.0
-            if study_session and study_session["duration_min"] is not None
-            else 1.0
-        )
-        study_hour = _utc_now_naive().hour
-        if study_session and study_session["start_time"]:
-            parsed_start = _parse_datetime(study_session["start_time"])
-            if parsed_start is not None:
-                study_hour = parsed_start.hour
-
+        # Same point-in-time context as immediate quizzes, taken before this attempt is stored.
         snapshot = {
             "initial_score": initial_score,
             "delay_interval_days": delay_interval_days,
-            "study_duration_hrs": round(study_duration_hrs, 3),
-            "study_hour": study_hour,
-            "subject_difficulty": _quiz_difficulty_level(difficulty),
-            "sleep_hours": study_session["sleep_hours"] if study_session else None,
-            "readiness_score": readiness_score,
-            "workload_score": workload["workload_score"],
-            "commute_deviation": commute["deviation_min"] if commute else None,
-            "prior_subject_score": float(prior) if prior is not None else None,
-            "prior_perceived_difficulty": float(prior_diff) if prior_diff is not None else None,
+            **build_score_context(conn, user["id"], subject, study_session=study_session,
+                                  quiz_difficulty=difficulty, tz_name=user["timezone"]),
         }
 
         cur = conn.execute(

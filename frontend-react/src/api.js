@@ -76,6 +76,12 @@ export const saveCommuteLocations = (data) => api.post('/api/commute/locations',
 export const estimateCommuteRoute = (data) => api.post('/api/commute/estimate', data);
 export const sendCommuteEvent = (data) => api.post('/api/commute/event', data);
 
+/* ── Wearable Health Sync ───────────────────────────────── */
+export const getHealthStatus = () => api.get('/api/health/status');
+export const connectHealth = (provider) => api.post('/api/health/connect', { provider });
+export const syncHealth = (days = 14) => api.post('/api/health/sync', { days });
+export const disconnectHealth = (deleteImported = true) => api.post('/api/health/disconnect', { delete_imported: deleteImported });
+
 /* ── In-App Study Sessions ──────────────────────────────── */
 export const getStudySessions = () => api.get('/api/study-sessions');
 export const addStudySession = (data) => api.post('/api/study-sessions', data);

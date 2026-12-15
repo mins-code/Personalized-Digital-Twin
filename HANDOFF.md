@@ -71,13 +71,15 @@ Remaining implementation:
 3. Add user-visible home/college setup and opt-in controls, validation, pause/disable, correction, deletion, and status/history UI.
 4. Build the Android companion required for background geofence transitions. A browser/Flask app cannot reliably detect background transitions. The Android component must request only justified permissions, detect the configured home/college trips, attach timestamps and confidence, handle offline/retry/duplicate transitions, and avoid sending a continuous raw GPS trace.
 5. Add authenticated backend endpoints for derived trip events, idempotency keys, direction, departure/arrival times, confidence, and explicit user correction/deletion.
-6. Decide whether scenario commute means one-way or total daily commute. Current records are directional and current UI defaults from the latest record; do not silently treat one trip as a round trip.
+6. ~~Decide whether scenario commute means one-way or total daily commute.~~ Decided: records and the scenario input are one-way trips; a class day counts `commute_trips_per_day` trips (default 2, overridable per scenario request). Applied in the dashboard workload, the retention index and study-window commute blocks.
 7. Use the expected-vs-actual deviation in the score-model snapshot only when the record is fresh and valid. Use expected/actual duration for available-time calculations according to the documented one-way/round-trip rule.
 8. Add quota/error handling and user-facing states for no route, provider errors, denied location permissions, stale routes, offline trips, and route changes.
 
 Acceptance: with Maps configured, an opted-in Android trip creates one deduplicated derived commute record; expected time comes from Routes API; actual time comes from geofence timestamps; users can pause/correct/delete; scenario changes do not mutate history; no continuous route history is stored; billing/quota protections work.
 
 ### Priority A — Google Health API and wearable data
+
+> Update: the sync lifecycle around the provider is now built (`backend/health_provider.py`, `backend/routes_health.py`, `frontend-react/src/components/HealthConnectionPanel.jsx`). Steps 1–3 and the Google-specific parts of 4–7 below remain: add a `google` branch to `fetch_daily_records` once the PoC confirms scopes and fields.
 
 Current schema has a `health_records` table and the fatigue estimator reads the latest row. There is no OAuth flow, health sync, source status, sync timestamp, disconnect flow, or real wearable-to-database ingestion.
 
@@ -105,6 +107,8 @@ Acceptance: a consenting test account shows connection and last-sync state; real
 - Add retraining status and reason to the UI/API so a student can distinguish “using shared pretrained model,” “personal calibration active,” “not enough labeled data,” and “training failed.”
 
 ### Make the overall retention experience use context rigorously
+
+> Update: items 2–3 are built in `backend/context_builder.py`. Quiz submission, delayed quizzes, the what-if forecast and the retention scenario now share one point-in-time snapshot (immediate same-subject history only, records filtered to the snapshot time, health records older than 3 days and commute trips older than 14 days treated as missing, study hour in the profile timezone) with a `context_meta` audit entry; see `backend/tests/test_context_builder.py`. Item 7's configurable weights, per-component contributions and missing-component reasons are in `/api/retention-scenario` (`weights` request field) and the simulator; the pilot evaluation remains. The workload/commute double-count in item 4 is now documented in the index `method`, not calibrated.
 
 The current index consumes some of the desired data indirectly. Timetable/academic events feed workload and availability; commute duration affects available time and commute deviation can enter score snapshots; health/sleep can affect fatigue readiness and optional score features; eligible score predictions provide the score context. This is not yet a validated all-feature retention model.
 
@@ -137,7 +141,7 @@ Remaining validation work:
 | PRD area | Current state | Remaining emphasis |
 |---|---|---|
 | 6.1 Authentication/profile | Implemented basic login/register/session; profile fields exist | Review security/password hashing and profile management before release |
-| 6.2 Google Health | Schema and fatigue read path only | OAuth, consent, provider feasibility, sync, provenance, disconnect/delete, real-source validation |
+| 6.2 Google Health | Provider-agnostic sync lifecycle (`/api/health/status|connect|sync|disconnect`, `backend/routes_health.py`) with idempotent upserts, source/provider-id/sync-time provenance, missing-as-NULL, delete-on-disconnect and a Settings panel, exercised with a demo provider (`COGNISYNC_HEALTH_MOCK=1`) | Google Health provider itself: API/scope PoC, server-side OAuth and token storage, field mapping, real-source validation |
 | 6.3 Timetable/calendar | PDF/image extraction, draft review, edits, variants, confirmation | Validate against diverse documents; date/time-zone edge cases; performance and extraction quality |
 | 6.4 Workload | Deterministic confirmed-event features and explanations | Tomorrow/future date views, configurable evidence-based weights, optional task/backlog input, pilot evaluation |
 | 6.5 Android commute/Maps | Manual duration records only | Routes API server integration, Android geofences, opt-in controls, correction/delete, quota controls |
@@ -146,9 +150,9 @@ Remaining validation work:
 | 6.8 Next-quiz score | Per-student/per-subject Ridge after 10 linked attempts; forecast closure | Baselines, chronological evaluation, uncertainty, broader feature ablation, lifecycle/versioning |
 | 6.9 Delayed retention | Database delayed flag exists; no complete workflow/model | Schedule delayed quiz, collect target, train/evaluate separate model |
 | 6.10 Fatigue/readiness | Pretrained artifact inference; optional manual sleep-duration mapping | Health integration, data compatibility, pilot validation, responsible user-level calibration policy |
-| 6.11 Study-time recommendations | Conflict-free windows from current confirmed records | Planning horizon, commute blocks, effectiveness ranking, rationale and scenario-aware ranking |
+| 6.11 Study-time recommendations | Conflict-free windows over a 1–7 day horizon (`/api/dashboard-meta?window_days=`), commute blocks around class days, per-window reason; scenario uses its own date | Effectiveness ranking (needs outcome data), dashboard UI for the multi-day view |
 | 6.12 Dashboard/history | Core records and context cards | Connected-source freshness, predicted interval/uncertainty, fuller future workload/history |
-| 6.13 What-if/explainability | Score simulator and experimental four-component index | Canonical scenario snapshots, explainability validity, uncertainty and delayed-retention target |
+| 6.13 What-if/explainability | Score simulator, canonical point-in-time snapshots, four-component index with configurable weights, contributions and missing reasons | Explainability validity, pilot evaluation of the index |
 | 6.14 Meaning checker | Not implemented | Licensed NLI model, evidence/reason UI, human-labelled evaluation |
 
 ## 6. Recommended delivery order

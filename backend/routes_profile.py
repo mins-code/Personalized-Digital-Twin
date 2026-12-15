@@ -106,7 +106,7 @@ def profile_api():
         college_lng = _parse_optional_coord(data, 'college_lng', -180.0, 180.0, user['college_lng'])
         commute_opt_in = _parse_optional_bool_int(data, 'commute_tracking_opt_in', user['commute_tracking_opt_in'])
         commute_paused = _parse_optional_bool_int(data, 'commute_paused', user['commute_paused'])
-        google_health_connected = _parse_optional_bool_int(data, 'google_health_connected', user['google_health_connected'])
+        google_health_connected = user['google_health_connected']  # set only by /api/health/connect|disconnect
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
 

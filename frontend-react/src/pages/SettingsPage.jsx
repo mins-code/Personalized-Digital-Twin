@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import NoiseOverlay from '../components/NoiseOverlay';
 import LoadingSpinner from '../components/LoadingSpinner';
+import HealthConnectionPanel from '../components/HealthConnectionPanel';
 import {
   deleteUserAccount,
   exportUserData,
@@ -43,7 +44,6 @@ export default function SettingsPage() {
   const [semester, setSemester] = useState('');
   const [commuteOptIn, setCommuteOptIn] = useState(false);
   const [commutePaused, setCommutePaused] = useState(false);
-  const [wearableConnected, setWearableConnected] = useState(false);
 
   // Delete confirmation modal
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -67,7 +67,6 @@ export default function SettingsPage() {
         setSemester(p.semester || '');
         setCommuteOptIn(Boolean(p.commute_tracking_opt_in));
         setCommutePaused(Boolean(p.commute_paused));
-        setWearableConnected(Boolean(p.google_health_connected));
       })
       .catch((err) => {
         setError(err?.response?.data?.error || 'Could not load profile settings.');
@@ -255,19 +254,7 @@ export default function SettingsPage() {
               </label>
             </div>
 
-            <div className="toggle-row">
-              <div>
-                <strong style={{ fontSize: '0.9rem', color: 'var(--primary)' }}>Wearable &amp; Health Connect status</strong>
-                <p className="text-xs text-on-surface-variant">
-                  {wearableConnected
-                    ? 'Connected: wearable sleep and readiness signals are synced when available.'
-                    : 'Not connected: CogniSync works completely without wearables using your logged sleep, study sessions, and quizzes.'}
-                </p>
-              </div>
-              <span className={wearableConnected ? 'cs-badge cs-badge-supported' : 'cs-badge cs-badge-muted'}>
-                {wearableConnected ? 'Connected' : 'Optional / Off'}
-              </span>
-            </div>
+            <HealthConnectionPanel />
 
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button type="submit" className="glow-button" disabled={saving}>

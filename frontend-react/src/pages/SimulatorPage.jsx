@@ -352,10 +352,18 @@ export default function SimulatorPage() {
               {Object.entries(retentionScenario?.components || {}).map(([key, value]) => (
                 <span key={key} style={{ padding: '.5rem .7rem', borderRadius: 8, background: 'rgba(255,255,255,.04)', fontSize: '.72rem', color: 'var(--on-surface-variant)' }}>
                   {key.replaceAll('_', ' ')}: {value}
+                  {retentionScenario?.contributions?.[key] != null && ` → ${retentionScenario.contributions[key]} pts (weight ${Math.round((retentionScenario.weights?.[key] ?? 0) * 100)}%)`}
                 </span>
               ))}
             </div>
           </div>
+          {Object.keys(retentionScenario?.missing_components || {}).length > 0 && (
+            <ul style={{ color: 'var(--text-muted)', fontSize: '.72rem', margin: '.6rem 0 0', paddingLeft: '1.1rem' }}>
+              {Object.entries(retentionScenario.missing_components).map(([key, reason]) => (
+                <li key={key}>Missing {key.replaceAll('_', ' ')}: {reason}</li>
+              ))}
+            </ul>
+          )}
           {retentionScenario?.score_model_subjects?.length > 0 && (
             <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: '.45rem' }}>
               Score context averages {retentionScenario.score_model_subjects.length} trained subject model{retentionScenario.score_model_subjects.length === 1 ? '' : 's'}.
@@ -382,10 +390,10 @@ export default function SimulatorPage() {
                 <input type="range" min=".5" max="5" step=".5" value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
               <label>Quiz difficulty: {difficulty}/5
                 <input type="range" min="1" max="5" step="1" value={difficulty} onChange={e => setDifficulty(Number(e.target.value))} /></label>
-              <label>Scenario commute duration (minutes)
+              <label>Scenario one-way commute (minutes)
                 <input className="ghost-input" type="number" min="0" max="600" step="5" value={commuteDuration}
                   placeholder="No recorded commute" onChange={e => setCommuteDuration(e.target.value)} />
-                <small style={{ color: 'var(--text-muted)' }}>Starts from the latest saved commute when available. This changes the what-if only.</small>
+                <small style={{ color: 'var(--text-muted)' }}>Starts from the latest saved trip when available. Counted twice per day (there and back). This changes the what-if only.</small>
               </label>
             </div>
           </section>
