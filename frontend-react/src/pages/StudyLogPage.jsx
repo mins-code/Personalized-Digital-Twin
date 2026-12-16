@@ -128,7 +128,7 @@ export default function StudyLogPage() {
       const saved = await addStudySession({
         ...form,
         subject: form.subject.trim() || 'Sleep & Fatigue Check-in',
-        duration_min: Number(form.duration_min) || 0,
+        duration_min: Number(form.duration_min) || 1,
       });
       setSavedSessionId(saved.data.session_id);
       setMsg({ type: 'success', text: 'Sleep & fatigue data saved.' });
