@@ -13,6 +13,10 @@ ALLOWED_EVENT_TYPES = frozenset({
     'quiz_start',
     'quiz_submit',
     'study_ping',
+    'study_check_confirmed',
+    'study_check_declined',
+    'study_continuation_confirmed',
+    'study_continuation_declined',
 })
 ALLOWED_REPORT_TYPES = frozenset({
     'summary',

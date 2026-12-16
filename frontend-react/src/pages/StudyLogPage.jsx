@@ -121,6 +121,27 @@ export default function StudyLogPage() {
     }
   };
 
+  const handleSaveFatigueOnly = async () => {
+    setMsg({ type: '', text: '' });
+    setLoading(true);
+    try {
+      const saved = await addStudySession({
+        ...form,
+        subject: form.subject.trim() || 'Sleep & Fatigue Check-in',
+        duration_min: Number(form.duration_min) || 0,
+      });
+      setSavedSessionId(saved.data.session_id);
+      setMsg({ type: 'success', text: 'Sleep & fatigue data saved.' });
+      const res = await getStudySessions();
+      setSessions(res.data.sessions || []);
+      getDashboardMeta().then(metaRes => setMeta(metaRes.data)).catch(() => {});
+    } catch (err) {
+      setMsg({ type: 'error', text: err?.response?.data?.error || 'Failed to save sleep & fatigue data.' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setMsg({ type: '', text: '' });
@@ -346,9 +367,20 @@ export default function StudyLogPage() {
               </p>
             )}
 
-            <button className="glow-button" type="submit" disabled={loading} style={{ width: '100%', marginTop: '0.5rem' }}>
-              {loading ? 'Confirming…' : 'Confirm & Save Study Session'}
-            </button>
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
+              <button className="glow-button" type="submit" disabled={loading} style={{ flex: 2 }}>
+                {loading ? 'Confirming…' : 'Confirm & Save Study Session'}
+              </button>
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={loading}
+                onClick={handleSaveFatigueOnly}
+                style={{ flex: 1 }}
+              >
+                Save Sleep &amp; Fatigue Only
+              </button>
+            </div>
           </form>
         </div>
 

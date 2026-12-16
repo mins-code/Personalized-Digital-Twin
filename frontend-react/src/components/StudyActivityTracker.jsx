@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  addStudySession,
   confirmCandidateSession,
   dismissCandidateSession,
   getCandidateSessions,
+  getStudySessions,
+  listSyllabuses,
   logStudyEvent,
 } from '../api';
 
 const TRACKED_ROUTES = ['/quiz-setup', '/quiz', '/dashboard'];
 const IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 const PING_INTERVAL_MS = 60 * 1000; // 60 seconds active time per ping
+const STUDY_CHECKIN_THRESHOLD_SEC = 3 * 60; // 3 minutes of active usage
 
 export default function StudyActivityTracker() {
   const { isAuthenticated } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
 
   const [candidates, setCandidates] = useState([]);
   const [minimized, setMinimized] = useState(false);
@@ -23,8 +28,19 @@ export default function StudyActivityTracker() {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
 
+  // Centered study check-in modal state: null | 'initial' | 'log' | 'continue' | 'continue_log'
+  const [checkinModal, setCheckinModal] = useState(null);
+  const [checkinSubject, setCheckinSubject] = useState('');
+  const [checkinDuration, setCheckinDuration] = useState('25');
+  const [lastLoggedDuration, setLastLoggedDuration] = useState(25);
+  const [subjectOptions, setSubjectOptions] = useState([]);
+
   const lastInteractionRef = useRef(Date.now());
   const activeSecondsRef = useRef(0);
+  const totalActiveSecondsRef = useRef(0);
+  const checkinPromptedRef = useRef(false);
+  const continueTimerRef = useRef(null);
+  const activeStudySessionRef = useRef(null);
   const routeRef = useRef(location.pathname);
   const stateRef = useRef(location.state);
 
@@ -61,8 +77,25 @@ export default function StudyActivityTracker() {
   useEffect(() => {
     if (!isAuthenticated) {
       setCandidates([]);
+      sessionStorage.removeItem('cognisync_checkin_prompted');
       return;
     }
+    if (!sessionStorage.getItem('cognisync_checkin_prompted')) {
+      sessionStorage.setItem('cognisync_checkin_prompted', '1');
+      checkinPromptedRef.current = true;
+      const st = stateRef.current || {};
+      setCheckinSubject(st.subject || st.studySession?.subject || '');
+      setCheckinDuration('25');
+      setCheckinModal('initial');
+    }
+    Promise.all([
+      listSyllabuses().catch(() => ({ data: {} })),
+      getStudySessions().catch(() => ({ data: {} })),
+    ]).then(([docRes, sessRes]) => {
+      const docSubjects = (docRes.data?.syllabuses || []).map((d) => d.subject).filter(Boolean);
+      const sessSubjects = (sessRes.data?.sessions || []).map((s) => s.subject).filter(Boolean);
+      setSubjectOptions([...new Set([...docSubjects, ...sessSubjects])]);
+    });
     fetchCandidates();
     const handleRefresh = () => fetchCandidates();
     window.addEventListener('cognisync:refresh-candidates', handleRefresh);
@@ -104,6 +137,17 @@ export default function StudyActivityTracker() {
       const isVisible = document.visibilityState === 'visible';
       const isAwake = Date.now() - lastInteractionRef.current < IDLE_TIMEOUT_MS;
 
+      if (isVisible && isAwake) {
+        totalActiveSecondsRef.current += 5;
+        if (!checkinPromptedRef.current && totalActiveSecondsRef.current >= STUDY_CHECKIN_THRESHOLD_SEC) {
+          checkinPromptedRef.current = true;
+          const st = stateRef.current || {};
+          setCheckinSubject(st.subject || st.studySession?.subject || '');
+          setCheckinDuration('25');
+          setCheckinModal('initial');
+        }
+      }
+
       if (isTracked && isVisible && isAwake) {
         activeSecondsRef.current += 5;
         if (activeSecondsRef.current * 1000 >= PING_INTERVAL_MS) {
@@ -116,6 +160,7 @@ export default function StudyActivityTracker() {
 
     return () => {
       clearInterval(tick);
+      if (continueTimerRef.current) clearTimeout(continueTimerRef.current);
       events.forEach((ev) => window.removeEventListener(ev, markActive));
     };
   }, [isAuthenticated, fetchCandidates]);
@@ -155,91 +200,217 @@ export default function StudyActivityTracker() {
     }
   };
 
+  const scheduleContinuationPrompt = (minutes, subjectName) => {
+    if (continueTimerRef.current) clearTimeout(continueTimerRef.current);
+    continueTimerRef.current = setTimeout(() => {
+      setLastLoggedDuration(minutes);
+      setCheckinSubject(subjectName);
+      setCheckinDuration(String(minutes));
+      setCheckinModal('continue');
+    }, minutes * 60 * 1000);
+  };
+
+  const handleDeclineCheckin = async () => {
+    const isContinue = checkinModal === 'continue';
+    setCheckinModal(null);
+    try {
+      await logStudyEvent({
+        event_type: isContinue ? 'study_continuation_declined' : 'study_check_declined',
+        subject: checkinSubject.trim() || null,
+        metadata: { active_seconds: totalActiveSecondsRef.current },
+      });
+    } catch {
+      // Ignore background logging errors
+    }
+  };
+
+  const handleLogCheckin = async () => {
+    const durationMin = Math.max(1, Math.min(600, Number(checkinDuration) || 25));
+    const subjectName = checkinSubject.trim() || 'General Study';
+    const isContinue = checkinModal === 'continue_log';
+    setBusy(true);
+    try {
+      const res = await addStudySession({
+        subject: subjectName,
+        topic: isContinue ? 'Continued study block' : 'Active study session',
+        duration_min: durationMin,
+      });
+      const createdSession = res.data?.session || res.data || {};
+      activeStudySessionRef.current = {
+        id: createdSession.session_id || createdSession.id || null,
+        subject: subjectName,
+        topic: createdSession.topic || (isContinue ? 'Continued study block' : 'Active study session'),
+        duration_min: durationMin,
+      };
+      try {
+        await logStudyEvent({
+          event_type: isContinue ? 'study_continuation_confirmed' : 'study_check_confirmed',
+          subject: subjectName,
+          metadata: { duration_min: durationMin },
+        });
+      } catch {
+        // Non-blocking event log
+      }
+      setCheckinModal(null);
+      setFeedback(`Logged ${durationMin} min for ${subjectName}.`);
+      setTimeout(() => setFeedback(''), 3500);
+      scheduleContinuationPrompt(durationMin, subjectName);
+    } catch {
+      setFeedback('Could not log study session.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTakeQuizNow = () => {
+    const sess = activeStudySessionRef.current;
+    setCheckinModal(null);
+    navigate('/quiz-setup', {
+      state: {
+        subject: sess?.subject || checkinSubject.trim() || '',
+        studySessionId: sess?.id || null,
+        studySession: sess || null,
+      },
+    });
+  };
+
   if (!isAuthenticated) return null;
 
-  if (!activeCandidate) {
-    if (!feedback) return null;
-    return (
-      <div className="activity-tracker-pill" role="status">
-        <span>{feedback}</span>
-      </div>
-    );
-  }
-
-  if (minimized) {
-    return (
-      <button
-        type="button"
-        className="activity-tracker-pill"
-        onClick={() => setMinimized(false)}
+  const modalOverlay = checkinModal && (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Study session check-in"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 1000,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '1.5rem',
+        background: 'rgba(10, 12, 9, 0.72)',
+        backdropFilter: 'blur(10px)',
+        WebkitBackdropFilter: 'blur(10px)',
+      }}
+    >
+      <div
+        className="glass-panel"
+        style={{
+          maxWidth: 460,
+          width: '100%',
+          borderRadius: 'var(--radius-2xl)',
+          padding: '2rem',
+          display: 'grid',
+          gap: '1.1rem',
+          border: '1px solid rgba(201, 214, 155, 0.25)',
+        }}
       >
-        <span className="material-symbols-outlined" style={{ fontSize: '1rem' }}>schedule</span>
-        <span>{candidates.length} detected study {candidates.length === 1 ? 'session' : 'sessions'}</span>
-      </button>
-    );
-  }
+        <p className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>
+          {checkinModal === 'continue' || checkinModal === 'continue_log'
+            ? 'STUDY BLOCK COMPLETE'
+            : 'STUDY CHECK-IN'}
+        </p>
+
+        {checkinModal === 'initial' && (
+          <>
+            <h2 className="newsreader" style={{ fontSize: '1.5rem', margin: 0 }}>
+              Are you studying or planning to study now?
+            </h2>
+            <p style={{ color: 'var(--on-surface-variant)', fontSize: '0.9rem', margin: 0 }}>
+              You&apos;ve been active for a few minutes. Let us know so we can log your study time accurately.
+            </p>
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.25rem' }}>
+              <button type="button" className="glow-button" style={{ flex: 1 }} onClick={() => setCheckinModal('log')}>
+                Yes, log study time
+              </button>
+              <button type="button" className="secondary-button" style={{ flex: 1 }} onClick={handleDeclineCheckin}>
+                No, just browsing
+              </button>
+            </div>
+          </>
+        )}
+
+        {(checkinModal === 'log' || checkinModal === 'continue_log') && (
+          <>
+            <h2 className="newsreader" style={{ fontSize: '1.45rem', margin: 0 }}>
+              {checkinModal === 'continue_log' ? 'How many more minutes?' : 'Log your study block'}
+            </h2>
+            <div style={{ display: 'grid', gap: '0.75rem' }}>
+              <div>
+                <label className="label-sm">Subject</label>
+                <input
+                  className="ghost-input"
+                  list="checkin-subject-options"
+                  value={checkinSubject}
+                  onChange={(e) => setCheckinSubject(e.target.value)}
+                  placeholder="Select or type a subject (e.g. Algorithms)"
+                />
+                <datalist id="checkin-subject-options">
+                  {subjectOptions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="label-sm">Duration (minutes)</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="600"
+                  className="ghost-input"
+                  value={checkinDuration}
+                  onChange={(e) => setCheckinDuration(e.target.value)}
+                />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.25rem' }}>
+              <button type="button" className="glow-button" style={{ flex: 1 }} onClick={handleLogCheckin} disabled={busy}>
+                {busy ? 'Logging…' : 'Log & Start Timer'}
+              </button>
+              <button type="button" className="secondary-button" onClick={handleDeclineCheckin} disabled={busy}>
+                Cancel
+              </button>
+            </div>
+            <small style={{ color: 'var(--text-muted)' }}>
+              Saved directly to your Study Log. When the timer ends, you can continue or take a linked quiz.
+            </small>
+          </>
+        )}
+
+        {checkinModal === 'continue' && (
+          <>
+            <h2 className="newsreader" style={{ fontSize: '1.5rem', margin: 0 }}>
+              Your {lastLoggedDuration} min block is up. Are you going to continue?
+            </h2>
+            <p style={{ color: 'var(--on-surface-variant)', fontSize: '0.9rem', margin: 0 }}>
+              Continue studying, take a quiz linked to this session, or finish for now.
+            </p>
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.25rem', flexWrap: 'wrap' }}>
+              <button type="button" className="glow-button" style={{ flex: 1 }} onClick={handleTakeQuizNow}>
+                Take a quiz now
+              </button>
+              <button type="button" className="secondary-button" style={{ flex: 1 }} onClick={() => setCheckinModal('continue_log')}>
+                Yes, continue
+              </button>
+              <button type="button" className="secondary-button" style={{ flex: 1 }} onClick={handleDeclineCheckin}>
+                No, I&apos;m done
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
 
   return (
-    <aside className="activity-tracker-bar" role="region" aria-label="Detected study session">
-      <div style={{ flex: '1 1 240px', minWidth: 0 }}>
-        <p className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>
-          IN-APP STUDY SESSION DETECTED {candidates.length > 1 ? `(${candidates.length} PENDING)` : ''}
-        </p>
-        <p className="text-xs text-on-surface-variant" style={{ marginTop: '0.2rem' }}>
-          Review and confirm to add to your study log, or dismiss.
-        </p>
-      </div>
-
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-        <input
-          aria-label="Detected session subject"
-          className="ghost-input"
-          style={{ width: '150px', minHeight: '36px', padding: '0.4rem 0.65rem', fontSize: '0.84rem' }}
-          value={editSubject}
-          onChange={(e) => setEditSubject(e.target.value)}
-          placeholder="Subject"
-        />
-        <input
-          aria-label="Detected session duration minutes"
-          type="number"
-          min="1"
-          max="600"
-          className="ghost-input"
-          style={{ width: '82px', minHeight: '36px', padding: '0.4rem 0.65rem', fontSize: '0.84rem' }}
-          value={editDuration}
-          onChange={(e) => setEditDuration(e.target.value)}
-        />
-        <span className="text-xs text-on-surface-variant">min</span>
-        <button
-          type="button"
-          className="glow-button"
-          style={{ minHeight: '36px', padding: '0.4rem 0.85rem', fontSize: '0.8rem' }}
-          onClick={handleConfirm}
-          disabled={busy}
-        >
-          Confirm
-        </button>
-        <button
-          type="button"
-          className="secondary-button"
-          style={{ minHeight: '36px', padding: '0.4rem 0.75rem', fontSize: '0.8rem' }}
-          onClick={handleDismiss}
-          disabled={busy}
-        >
-          Dismiss
-        </button>
-        <button
-          type="button"
-          className="secondary-button"
-          style={{ minHeight: '36px', padding: '0.4rem 0.6rem', fontSize: '0.8rem' }}
-          onClick={() => setMinimized(true)}
-          title="Minimize"
-          aria-label="Minimize activity bar"
-        >
-          –
-        </button>
-      </div>
-      {feedback && <p className="text-xs text-secondary-fixed" style={{ width: '100%' }}>{feedback}</p>}
-    </aside>
+    <>
+      {modalOverlay}
+      {feedback && (
+        <div className="activity-tracker-pill" role="status">
+          <span>{feedback}</span>
+        </div>
+      )}
+    </>
   );
 }
