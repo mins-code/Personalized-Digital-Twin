@@ -28,6 +28,7 @@ ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, T
 export default function DashboardPage() {
   const { user } = useAuth();
   const [meta, setMeta]           = useState(null);
+  const [planView, setPlanView]   = useState('today');
   const [modelStatus, setModelStatus] = useState(null);
   const [chartData, setChartData] = useState(null);
   const [syllabuses, setSyllabuses] = useState([]);
@@ -44,10 +45,27 @@ export default function DashboardPage() {
   
   const syllabusInputRef = useRef(null);
 
+  const planParams = (view) => {
+    if (view === 'week') return { window_days: 7 };
+    if (view !== 'tomorrow') return {};
+    // shortcut: browser's local date; assumes browser and server share a timezone, as in local use
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    const pad = (n) => String(n).padStart(2, '0');
+    return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
+  };
+
+  const changePlanView = (view) => {
+    setPlanView(view);
+    getDashboardMeta(planParams(view))
+      .then((res) => setMeta(res.data))
+      .catch((err) => console.error('Error loading plan view:', err));
+  };
+
   const fetchDashboardData = () => {
     return Promise.all([
       getDashboardStats(),
-      getDashboardMeta(),
+      getDashboardMeta(planParams(planView)),
       listSyllabuses(),
       listSavedSummaries(),
       getModelStatus().catch(() => ({ data: null })),
@@ -268,14 +286,14 @@ export default function DashboardPage() {
               fontFamily: 'Newsreader, serif', fontSize: 'clamp(1.75rem, 2.5vw, 2.5rem)',
               color: 'var(--primary)', marginBottom: '1.25rem', lineHeight: 1.3,
             }}>
-              Your next conflict-free study window is{' '}
+              {planView === 'tomorrow' ? 'Tomorrow’s first' : 'Your next'} conflict-free study window is{' '}
               <span style={{ color: 'var(--tertiary-fixed)', borderBottom: '2px dashed var(--tertiary-fixed)' }}>
                 {best_time || 'unavailable'}
               </span>
             </h2>
 
             {/* Context indicators: fatigue estimate, commute, and workload */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1.25rem', marginTop: '1.5rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '1.25rem', marginTop: '1.5rem' }}>
               <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.85rem 1rem', borderRadius: 8 }}>
                 <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Wearable fatigue estimate</span>
                 <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--text-primary)', fontSize: '1rem' }}>
@@ -346,11 +364,21 @@ export default function DashboardPage() {
                 <span className="label-sm">Free Windows</span>
               </div>
               <h3 style={{ fontFamily: 'Newsreader, serif', fontSize: '1.35rem', color: 'var(--primary)', marginTop: '0.5rem' }}>
-                Ranked Free Slots
+                Free Study Windows
               </h3>
               <p style={{ color: 'var(--on-surface-variant)', fontSize: '0.8rem', marginTop: '0.25rem' }}>
-                Based on recorded academic events; no travel times are assumed.
+                Listed in time order around confirmed academic events and, on class days, your saved commute.
               </p>
+              <div role="group" aria-label="Planning range" style={{ display: 'flex', gap: '0.4rem', marginTop: '0.6rem', flexWrap: 'wrap' }}>
+                {[['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'Next 7 days']].map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={planView === key}
+                    className={planView === key ? 'glow-button' : 'secondary-button'}
+                    style={{ padding: '0.3rem 0.7rem', fontSize: '0.75rem' }}
+                    onClick={() => changePlanView(key)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '1rem' }}>
@@ -362,7 +390,10 @@ export default function DashboardPage() {
                     borderLeft: idx === 0 ? '3px solid var(--accent)' : '3px solid rgba(255,255,255,0.1)'
                   }}>
                     <div>
-                      <span style={{ fontWeight: 600, fontSize: '0.88rem' }}>{w.start_time} - {w.end_time}</span>
+                      <span style={{ fontWeight: 600, fontSize: '0.88rem' }}>
+                        {planView === 'week' && w.date ? `${new Date(`${w.date}T00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} · ` : ''}
+                        {w.start_time} - {w.end_time}
+                      </span>
                       <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)' }}>{w.reason}</span>
                     </div>
                     <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Open</span>
@@ -489,7 +520,7 @@ export default function DashboardPage() {
             </div>
             <span style={{ fontSize: '.75rem', color: 'var(--text-muted)' }}>{savedSummaries.length} saved</span>
           </div>
-          {savedSummaries.length ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '.75rem' }}>
+          {savedSummaries.length ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '.75rem' }}>
             {savedSummaries.map(item => <details key={item.id} className="saved-summary">
               <summary><span>{item.title}</span><button type="button" onClick={event => { event.preventDefault(); event.stopPropagation(); handleDeleteSummary(item.id); }}>Delete</button></summary>
               <small>{item.subject}{item.topic ? ` · ${item.topic}` : ''} · {item.created_at}</small>

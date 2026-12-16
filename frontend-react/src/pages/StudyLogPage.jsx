@@ -191,7 +191,7 @@ export default function StudyLogPage() {
           </div>
 
           {/* ── Context Signals (Derived from Trained Models & Integrations) ── */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(200px, 100%), 1fr))', gap: '1rem', marginBottom: '2rem' }}>
             <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 10, padding: '1rem' }}>
               <span style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)' }}>Wearable fatigue context</span>
               <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--accent)', fontSize: '1.05rem' }}>
@@ -307,16 +307,16 @@ export default function StudyLogPage() {
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '1.5rem' }}>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <label className="label-sm" style={{ marginBottom: '0.5rem' }}>Subject Name</label>
-                <input className="ghost-input" name="subject" type="text" list="study-subject-suggestions" placeholder="Enter your subject" value={form.subject} onChange={handleChange} required />
+                <label className="label-sm" htmlFor="study-subject" style={{ marginBottom: '0.5rem' }}>Subject Name</label>
+                <input id="study-subject" className="ghost-input" name="subject" type="text" list="study-subject-suggestions" placeholder="Enter your subject" value={form.subject} onChange={handleChange} required />
                 <datalist id="study-subject-suggestions">{subjects.map(subject => <option key={subject} value={subject} />)}</datalist>
               </div>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <label className="label-sm" style={{ marginBottom: '0.5rem' }}>Active Study Duration (Minutes)</label>
-                <input className="ghost-input" name="duration_min" type="number" min="1" max="600" step="1" value={form.duration_min} onChange={handleChange} required />
+                <label className="label-sm" htmlFor="study-duration" style={{ marginBottom: '0.5rem' }}>Active Study Duration (Minutes)</label>
+                <input id="study-duration" className="ghost-input" name="duration_min" type="number" min="1" max="600" step="1" value={form.duration_min} onChange={handleChange} required />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
                 <Link to="/quiz-setup" onClick={handleQuizLink} state={{ studySession: { ...form, subject: form.subject.trim() }, studySessionId: savedSessionId }} style={{
@@ -331,8 +331,8 @@ export default function StudyLogPage() {
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 320px)', gap: '1rem' }}>
-              <div><label className="label-sm" style={{ marginBottom: '.5rem' }}>Sleep last night (hours, optional)</label>
-                <input className="ghost-input" name="sleep_hours" type="number" min="0" max="18" step="0.5" placeholder="Optional" value={form.sleep_hours} onChange={handleChange} /></div>
+              <div><label className="label-sm" htmlFor="study-sleep" style={{ marginBottom: '.5rem' }}>Sleep last night (hours, optional)</label>
+                <input id="study-sleep" className="ghost-input" name="sleep_hours" type="number" min="0" max="18" step="0.5" placeholder="Optional" value={form.sleep_hours} onChange={handleChange} /></div>
             </div>
             <details style={{ border: '1px solid rgba(255,255,255,.1)', borderRadius: 10, padding: '1rem' }}>
               <summary style={{ cursor: 'pointer', color: 'var(--primary)', fontWeight: 600 }}>Optional manual fatigue inputs (no wearable)</summary>
@@ -421,7 +421,7 @@ export default function StudyLogPage() {
               </div>
               <button type="button" className="secondary-button" onClick={() => setSelectedSession(null)} aria-label="Close session details">Close</button>
             </header>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '.75rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(210px, 100%), 1fr))', gap: '.75rem' }}>
               {[
                 ['Subject', selectedSession.subject],
                 ['Topic / chapter', selectedSession.topic],

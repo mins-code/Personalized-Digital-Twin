@@ -152,8 +152,9 @@ export default function QuizSetupPage() {
           <p style={{ color: 'var(--on-surface-variant)', marginTop: '.5rem' }}>Choose a subject and topic to generate a quiz, or optionally select uploaded PDFs for grounded questions and summaries.</p>
         </header>
         <section className="glass-panel" style={{ borderRadius: 'var(--radius-2xl)', padding: '2rem', display: 'grid', gap: '1.25rem' }}>
-          <div><label className="label-sm">Subject</label>
+          <div><label className="label-sm" htmlFor="quiz-subject">Subject</label>
             <input
+              id="quiz-subject"
               className="ghost-input"
               list="subject-options"
               value={subject}
@@ -176,8 +177,8 @@ export default function QuizSetupPage() {
             </select>
             <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: '.4rem' }}>The actual quiz score will be linked to the selected forecast and used to calculate its error.</small>
           </div>}
-          <div><label className="label-sm">Topic focus</label>
-            <input className="ghost-input" value={topic} onChange={event => setTopic(event.target.value)} placeholder="e.g. virtual memory, cell division" />
+          <div><label className="label-sm" htmlFor="quiz-topic">Topic focus</label>
+            <input id="quiz-topic" className="ghost-input" value={topic} onChange={event => setTopic(event.target.value)} placeholder="e.g. virtual memory, cell division" />
           </div>
           <div><label className="label-sm">Description (optional)</label>
             <textarea
@@ -231,8 +232,8 @@ export default function QuizSetupPage() {
           </div>
           <div style={{ display: 'flex', gap: '.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <button type="button" className="secondary-button" onClick={handleSummary} disabled={summarizing || !selected.length}>{summarizing ? 'Asking Gemini for summary…' : 'Generate summary'}</button>
-            <label className="label-sm">Quiz difficulty</label>
-            <select className="ghost-select" style={{ width: 140 }} value={difficulty} onChange={event => setDifficulty(event.target.value)}>
+            <label className="label-sm" htmlFor="quiz-difficulty">Quiz difficulty</label>
+            <select id="quiz-difficulty" className="ghost-select" style={{ width: 140 }} value={difficulty} onChange={event => setDifficulty(event.target.value)}>
               {['easy', 'medium', 'hard'].map(value => <option key={value} value={value}>{value}</option>)}
             </select>
             <input className="ghost-input" aria-label="Question count" type="number" min="1" max="20" value={quantity}

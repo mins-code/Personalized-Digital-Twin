@@ -581,11 +581,24 @@ def predict_subject_score(
             best_mae = c_mae
             best_rmse = c_rmse
 
-    model, best_hyperparams = _build_candidate_pipeline(best_name)
-    model.fit(X, y)
-
     x_scenario = np.asarray([[_to_float_or_nan(scenario.get(k)) for k in SCORE_FEATURES]], dtype=float)
-    raw_score = max(0.0, min(100.0, float(model.predict(x_scenario)[0])))
+    try:
+        model, best_hyperparams = _build_candidate_pipeline(best_name)
+        model.fit(X, y)
+        raw_score = max(0.0, min(100.0, float(model.predict(x_scenario)[0])))
+    except Exception as exc:
+        # Nothing is persisted between requests, so a failed fit leaves no broken model behind;
+        # the caller records the failure and the next request refits from scratch.
+        return {
+            "status": "model_error",
+            "score": None,
+            "training_samples": n,
+            "minimum_samples": SCORE_MIN_SAMPLES,
+            **model_info,
+            "model_name": best_name,
+            "baseline_metrics": baseline_metrics,
+            "message": f"The {best_name} score model could not be trained on this history: {exc}",
+        }
     applied_bias = float(calibration_bias) if calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES else 0.0
     score = max(0.0, min(100.0, raw_score + applied_bias))
 
@@ -950,58 +963,78 @@ def calculate_workload_metrics(events: List[Dict[str, Any]], reference_date=None
     }
 
 
-def recommend_study_windows(
-    events: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
-    """
-    Return candidate study windows that do not conflict with saved academic events.
-    This is a schedule availability helper, not a sleep or fatigue prediction model.
-    """
-    today = date.today()
-    occupied = []
+def _occupied_blocks(events: List[Dict[str, Any]], day: date) -> List[tuple]:
+    """(start_min, end_min, event_type) for confirmed events that happen on `day`."""
+    iso = day.isoformat()
+    blocks = []
     for ev in events:
         if ev.get('is_confirmed') is not None and not bool(ev.get('is_confirmed')):
             continue
-        start_date = ev.get('valid_from')
-        end_date = ev.get('valid_to')
-        if start_date and str(start_date)[:10] > today.isoformat():
+        if ev.get('valid_from') and str(ev['valid_from'])[:10] > iso:
             continue
-        if end_date and str(end_date)[:10] < today.isoformat():
+        if ev.get('valid_to') and str(ev['valid_to'])[:10] < iso:
             continue
-        event_date = ev.get('event_date')
-        if event_date:
-            if str(event_date)[:10] != today.isoformat():
+        if ev.get('event_date'):
+            if str(ev['event_date'])[:10] != iso:
                 continue
-        elif str(ev.get('event_type') or '').lower() == 'class':
+        else:
+            # Undated rows are weekly recurring: they occur only on their weekday.
             try:
-                if int(ev.get('day_of_week')) != today.weekday():
+                if int(ev.get('day_of_week')) != day.weekday():
                     continue
             except (TypeError, ValueError):
                 continue
-        start, end = ev.get('start_time'), ev.get('end_time')
-        if not start or not end:
-            continue
         try:
-            sh, sm = (int(part) for part in str(start).split(':')[:2])
-            eh, em = (int(part) for part in str(end).split(':')[:2])
-            if sh * 60 + sm < eh * 60 + em:
-                occupied.append((sh * 60 + sm, eh * 60 + em))
+            sh, sm = (int(part) for part in str(ev.get('start_time')).split(':')[:2])
+            eh, em = (int(part) for part in str(ev.get('end_time')).split(':')[:2])
         except (TypeError, ValueError):
             continue
+        if sh * 60 + sm < eh * 60 + em:
+            blocks.append((sh * 60 + sm, eh * 60 + em, str(ev.get('event_type') or 'event').lower()))
+    return blocks
 
+
+def recommend_study_windows(
+    events: List[Dict[str, Any]],
+    reference_date=None,
+    days: int = 1,
+    commute_one_way_min: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Candidate 2-hour study windows over `days` days from `reference_date` (default today)
+    that do not overlap confirmed academic events or, on class days, the commute to the
+    first class and home from the last one. This is a schedule availability helper, not
+    a sleep, fatigue or effectiveness model, so windows are listed in time order, not ranked.
+    """
+    if isinstance(reference_date, str):
+        start_day = date.fromisoformat(reference_date[:10])
+    else:
+        start_day = reference_date or date.today()
+    commute = float(commute_one_way_min) if commute_one_way_min else 0.0
     candidates = []
-    for hour in range(8, 22):
-        start_min = hour * 60
-        end_min = start_min + 120
-        if end_min > 24 * 60 or any(start_min < block_end and end_min > block_start
-                                    for block_start, block_end in occupied):
-            continue
-        candidates.append({
-            'start_time': f"{hour:02d}:00",
-            'end_time': f"{(hour + 2):02d}:00",
-            'duration_hours': 2.0,
-            'reason': 'No confirmed academic event conflicts with this window',
-        })
+    for offset in range(max(1, int(days))):
+        day = start_day + timedelta(days=offset)
+        blocks = _occupied_blocks(events, day)
+        busy = [(start, end) for start, end, _ in blocks]
+        classes = [(start, end) for start, end, kind in blocks if kind == 'class']
+        commute_note = ''
+        if commute and classes:
+            first, last = min(s for s, _ in classes), max(e for _, e in classes)
+            busy += [(first - commute, first), (last, last + commute)]
+            commute_note = f' or your {round(commute)}-min commute around classes'
+        class_hours = round(sum(e - s for s, e in classes) / 60.0, 1)
+        for hour in range(8, 22):
+            start_min, end_min = hour * 60, hour * 60 + 120
+            if any(start_min < block_end and end_min > block_start for block_start, block_end in busy):
+                continue
+            candidates.append({
+                'date': day.isoformat(),
+                'start_time': f"{hour:02d}:00",
+                'end_time': f"{(hour + 2):02d}:00",
+                'duration_hours': 2.0,
+                'class_hours_that_day': class_hours,
+                'reason': f'No confirmed academic event{commute_note} overlaps this window',
+            })
     return candidates
 
 

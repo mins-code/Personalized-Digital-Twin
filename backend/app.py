@@ -11,14 +11,16 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 
 from db import init_db, get_db, hash_password, check_password, is_legacy_password_hash
-from models import (FATIGUE_FEATURES, MANUAL_FATIGUE_FEATURES, predict_wearable_fatigue, predict_personal_fatigue, calculate_workload_metrics, recommend_study_windows,
-                    predict_subject_score, SCORE_CALIBRATION_MIN_SAMPLES)
+from models import (calculate_workload_metrics, recommend_study_windows,
+                    predict_subject_score, SCORE_CALIBRATION_MIN_SAMPLES, SCORE_MIN_SAMPLES)
 from rag_engine import (
     extract_text_from_pdf, extract_pdf_chunks, generate_quiz_questions, summarize_text, classify_document,
     index_document, indexed_chunk_count, retrieve_indexed_chunks, delete_indexed_document,
     GeminiConfigurationError, GeminiGenerationError,
 )
 from schedule_engine import extract_schedule, schedule_conflicts
+from context_builder import (build_score_context, get_fatigue_estimate, load_academic_events, local_hour,
+                             utc_now)
 
 load_dotenv()
 
@@ -113,119 +115,6 @@ def insert_study_session(conn, user_id, values):
     return cur.lastrowid
 
 
-def get_fatigue_estimate(conn, user_id):
-    """Prefer a personalized model when ready; otherwise predict with wearable/manual context."""
-    manual_rows = conn.execute(
-        '''SELECT sleep_hours, total_steps, sedentary_minutes, fatigue_label_code, start_time
-            FROM study_sessions WHERE user_id = ? AND fatigue_label_code IS NOT NULL
-            ORDER BY start_time, id''',
-        (user_id,),
-    ).fetchall()
-    observations = []
-    for item in manual_rows:
-        row = dict(item)
-        row['sleep_duration_min'] = float(row['sleep_hours']) * 60 if row.get('sleep_hours') is not None else None
-        observations.append(row)
-
-    current_session = conn.execute(
-        '''SELECT sleep_hours, total_steps, sedentary_minutes, start_time
-           FROM study_sessions WHERE user_id = ?
-             AND (sleep_hours IS NOT NULL OR total_steps IS NOT NULL OR sedentary_minutes IS NOT NULL)
-           ORDER BY start_time DESC, id DESC LIMIT 1''',
-        (user_id,),
-    ).fetchone()
-    if current_session:
-        current = dict(current_session)
-        current['sleep_duration_min'] = float(current['sleep_hours']) * 60 if current.get('sleep_hours') is not None else None
-        personal = predict_personal_fatigue(observations, current)
-        if personal:
-            personal['record_date'] = str(current.get('start_time') or '')[:10]
-            return personal
-
-    columns = ', '.join(FATIGUE_FEATURES)
-    row = conn.execute(
-        f'SELECT record_date, {columns} FROM health_records WHERE user_id = ? ORDER BY record_date DESC, id DESC LIMIT 1',
-        (user_id,)
-    ).fetchone()
-    features = {name: (row[name] if row else None) for name in FATIGUE_FEATURES}
-    sources = {name: 'wearable' for name, value in features.items() if value is not None}
-    record_date = row['record_date'] if row else None
-    observed_features = set(name for name, value in features.items() if value is not None)
-    manual_values = {}
-    if current_session:
-        current = dict(current_session)
-        if current.get('sleep_hours') is not None:
-            manual_values['sleep_duration_min'] = float(current['sleep_hours']) * 60
-        for name in ('total_steps', 'sedentary_minutes'):
-            if current.get(name) is not None:
-                manual_values[name] = float(current[name])
-        # Manual entries replace the same fields only when they are newer than the wearable sample.
-        manual_date = str(current.get('start_time') or '')[:10]
-        if manual_values:
-            if record_date and manual_date < str(record_date):
-                manual_values = {}
-            else:
-                features.update(manual_values)
-                sources.update({name: 'manual study-log input' for name in manual_values})
-                observed_features.update(manual_values)
-                record_date = manual_date
-
-    # When a user's history contains full health records, borrow only the missing
-    # dimensions from that user's closest prior record using the manually supplied
-    # sleep/step/sedentary values. The classifier's fitted median imputer handles
-    # any dimensions still unavailable.
-    query_features = {name: value for name, value in manual_values.items() if value is not None}
-    inferred_count = 0
-    if query_features:
-        history_rows = conn.execute(
-            f"SELECT {', '.join(FATIGUE_FEATURES)} FROM health_records WHERE user_id = ? ORDER BY record_date DESC, id DESC LIMIT 180",
-            (user_id,),
-        ).fetchall()
-        scales = {'sleep_duration_min': 240.0, 'total_steps': 10000.0, 'sedentary_minutes': 400.0}
-        candidates = []
-        for history in history_rows:
-            shared = [name for name in query_features if history[name] is not None]
-            if not shared:
-                continue
-            distance = sum(((float(query_features[name]) - float(history[name])) / scales[name]) ** 2 for name in shared) / len(shared)
-            candidates.append((distance, history))
-        if candidates:
-            _, nearest = min(candidates, key=lambda item: item[0])
-            for name in FATIGUE_FEATURES:
-                if features[name] is None and nearest[name] is not None:
-                    features[name] = nearest[name]
-                    sources[name] = 'similar prior health record'
-                    inferred_count += 1
-
-    prediction = predict_wearable_fatigue(features, sources, record_date)
-    prediction['features_available'] = len(observed_features)
-    prediction['available_features'] = sorted(observed_features)
-    prediction['features_directly_observed'] = len(observed_features)
-    prediction['features_inferred_from_history'] = inferred_count
-    prediction['features_remaining_median_imputed'] = max(0, len(FATIGUE_FEATURES) - len(observed_features) - inferred_count)
-    if query_features:
-        prediction['message'] = (
-            'Experimental estimate from the trained wearable-feature model. ' +
-            (f'{inferred_count} missing features were filled from your closest prior health record; ' if inferred_count else '') +
-            f'{prediction["features_remaining_median_imputed"]} remaining features were median-imputed.'
-        )
-    return prediction
-
-
-def load_academic_events(conn, user_id):
-    """Return only confirmed events from active imported schedules and manual entries."""
-    rows = conn.execute('''
-        SELECT e.*, s.effective_from AS valid_from, s.effective_to AS valid_to,
-               s.category AS schedule_category, s.is_active AS schedule_active
-        FROM academic_events e
-        LEFT JOIN academic_schedules s ON s.id = e.schedule_id
-        WHERE e.user_id = ? AND e.is_confirmed = 1
-          AND (e.schedule_id IS NULL OR s.is_active = 1)
-        ORDER BY e.event_date, e.day_of_week, e.start_time, e.id
-    ''', (user_id,)).fetchall()
-    return [dict(row) for row in rows]
-
-
 def validate_academic_event(data, default_type='class'):
     title = str(data.get('title') or '').strip()[:180]
     event_type = str(data.get('event_type') or default_type).strip().lower()
@@ -267,11 +156,6 @@ def validate_academic_event(data, default_type='class'):
         'end_time': end_time,
         'event_date': event_date,
     }
-
-
-def quiz_difficulty_level(value):
-    """Map the chosen quiz difficulty onto the score model's 1–5 feature."""
-    return {'easy': 1.0, 'medium': 3.0, 'hard': 5.0}.get(str(value or '').lower(), 3.0)
 
 
 def update_upload_job(job_id, **changes):
@@ -348,7 +232,15 @@ def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
                 delete_indexed_document(user_id, stored_filename)
             except Exception:
                 pass
-        if stored_filename and not record_created:
+        if record_created:
+            # A saved but unindexed PDF would show in the library yet give quizzes no passages.
+            conn = get_db()
+            try:
+                conn.execute('DELETE FROM syllabuses WHERE user_id = ? AND filename = ?', (user_id, stored_filename))
+                conn.commit()
+            finally:
+                conn.close()
+        if stored_filename:
             try:
                 os.remove(syllabus_path(stored_filename))
             except OSError:
@@ -469,8 +361,16 @@ def dashboard_meta():
     if not user:
         return jsonify({'error': 'Unauthorized'}), 401
 
+    try:
+        window_days = min(7, max(1, int(request.args.get('window_days', 1))))
+        view_date = date.fromisoformat(request.args.get('date') or date.today().isoformat())
+    except ValueError:
+        return jsonify({'error': 'date must be YYYY-MM-DD and window_days a whole number.'}), 400
+    if not date.today() <= view_date <= date.today() + timedelta(days=13):
+        return jsonify({'error': 'date must be within the next two weeks.'}), 400
+
     conn = get_db()
-    # 1. Fetch academic events & compute workload
+    # 1. Fetch academic events & compute workload for the viewed day
     events_list = load_academic_events(conn, user['id'])
 
     # 2. Fetch latest commute record
@@ -479,14 +379,22 @@ def dashboard_meta():
         (user['id'],)
     ).fetchone()
     commute_dict = dict(commute) if commute else {}
+    one_way = float(commute['actual_duration_min']) if commute else None
     workload = calculate_workload_metrics(
-        events_list, commute_duration_min=commute['actual_duration_min'] if commute else None)
+        events_list, reference_date=view_date,
+        commute_duration_min=one_way * DEFAULT_COMMUTE_TRIPS_PER_DAY if one_way is not None else None)
 
     fatigue_estimate = get_fatigue_estimate(conn, user['id'])
 
     # 5. Study Time Recommendation Engine (PRD Section 6.11)
-    recommended_windows = recommend_study_windows(events_list)
+    recommended_windows = recommend_study_windows(events_list, reference_date=view_date, days=window_days,
+                                                  commute_one_way_min=one_way)
     best_time = recommended_windows[0]['start_time'] if recommended_windows else None
+    shown_windows, per_day = [], {}
+    for window in recommended_windows:  # first 4 windows of each day
+        if per_day.get(window['date'], 0) < 4:
+            shown_windows.append(window)
+            per_day[window['date']] = per_day.get(window['date'], 0) + 1
 
     # 6. Count study sessions & progress
     sessions = conn.execute('SELECT * FROM study_sessions WHERE user_id = ?', (user['id'],)).fetchall()
@@ -503,7 +411,9 @@ def dashboard_meta():
         'fatigue_estimate': fatigue_estimate,
         'workload_metrics': workload,
         'commute_status': commute_dict,
-        'recommended_windows': recommended_windows[:4]
+        'window_days': window_days,
+        'view_date': view_date.isoformat(),
+        'recommended_windows': shown_windows
     })
 
 @app.route('/api/dashboard-stats', methods=['GET'])
@@ -1029,10 +939,8 @@ def predict_instant():
     latest_session = conn.execute('''
         SELECT * FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1
     ''', (user['id'], subject)).fetchone()
-    fatigue_estimate = get_fatigue_estimate(conn, user['id'])
-    events = load_academic_events(conn, user['id'])
-    commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
-    prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL AND COALESCE(is_delayed_retention, 0) = 0', (user['id'], subject)).fetchone()['value']
+    context = build_score_context(conn, user['id'], subject, study_session=latest_session,
+                                  tz_name=user['timezone']) if latest_session else None
     calibration = conn.execute('''
         SELECT COUNT(*) AS n, AVG(prediction_error) AS mean_error
         FROM score_predictions WHERE user_id = ? AND subject = ? AND actual_score IS NOT NULL
@@ -1053,25 +961,21 @@ def predict_instant():
         if raw_difficulty in (None, ''):
             raw_difficulty = latest_session['subject_difficulty']
         difficulty_value = 3.0 if raw_difficulty in (None, '') else float(raw_difficulty)
-        study_hour = int(data.get('study_hour', datetime.now().hour))
+        study_hour = int(data.get('study_hour', local_hour(utc_now(), user['timezone'])))
     except (TypeError, ValueError):
         return jsonify({'error': 'Invalid study duration, study hour, or subject difficulty.'}), 400
+    context_meta = context.pop('context_meta')
+    for key, value in context.items():
+        scenario.setdefault(key, value)
     scenario.update({'study_duration_hrs': duration,
                      'study_hour': study_hour,
                      'subject_difficulty': difficulty_value})
-    scenario.setdefault('sleep_hours', latest_session['sleep_hours'])
-    scenario.setdefault('sleep_quality', latest_session['sleep_quality'])
-    scenario.setdefault('readiness_score', (100.0 * (4 - fatigue_estimate['fatigue_code']) / 4
-                                           if fatigue_estimate.get('fatigue_code') is not None else None))
-    scenario.setdefault('workload_score', calculate_workload_metrics(events)['workload_score'])
-    scenario.setdefault('commute_deviation', commute['deviation_min'] if commute else None)
-    previous_scores = [float(a['score']) for a in attempts]
-    scenario.setdefault('prior_subject_score', sum(previous_scores) / len(previous_scores) if previous_scores else None)
-    scenario.setdefault('prior_perceived_difficulty', float(prior_difficulty) if prior_difficulty is not None else None)
     result = predict_subject_score(attempts, scenario, calibration_bias, calibration_samples)
+    scenario['context_meta'] = context_meta
     try:
         from ml_registry import record_model_run
-        reg_status = 'active' if result.get('status') == 'personalized_subject_model' else 'insufficient_data'
+        reg_status = {'personalized_subject_model': 'active', 'model_error': 'failed'}.get(
+            result.get('status'), 'insufficient_data')
         record_model_run(
             user_id=user['id'],
             model_type='next_quiz_score',
@@ -1112,6 +1016,27 @@ def predict_instant():
     })
 
 
+# Commute records are one-way trips; a class day is assumed to need the trip there and back.
+DEFAULT_COMMUTE_TRIPS_PER_DAY = 2
+INDEX_COMPONENTS = ('score_model_context', 'fatigue_readiness', 'timetable_availability', 'commute_time_availability')
+
+
+def parse_index_weights(raw):
+    """Validate optional component weights and normalise them to sum to 1 (default: equal)."""
+    if raw in (None, ''):
+        return {key: round(1.0 / len(INDEX_COMPONENTS), 4) for key in INDEX_COMPONENTS}
+    if not isinstance(raw, dict) or set(raw) - set(INDEX_COMPONENTS):
+        raise ValueError(f'weights must be an object with keys from: {", ".join(INDEX_COMPONENTS)}.')
+    try:
+        values = {key: float(raw.get(key, 0)) for key in INDEX_COMPONENTS}
+    except (TypeError, ValueError):
+        raise ValueError('Each weight must be a number.')
+    if any(v < 0 or v != v or v == float('inf') for v in values.values()) or sum(values.values()) <= 0:
+        raise ValueError('Weights must be non-negative and at least one must be positive.')
+    total = sum(values.values())
+    return {key: round(value / total, 4) for key, value in values.items()}
+
+
 @app.route('/api/retention-scenario', methods=['POST'])
 def retention_scenario():
     """Return a transparent, overall study-retention context index for a what-if scenario.
@@ -1125,7 +1050,7 @@ def retention_scenario():
         return jsonify({'error': 'Unauthorized'}), 401
     data = request.json or {}
     try:
-        study_hour = int(data.get('study_hour', datetime.now().hour))
+        study_hour = int(data.get('study_hour', local_hour(utc_now(), user['timezone'])))
         duration_hours = float(data.get('study_duration', 1))
         difficulty = float(data.get('subject_difficulty', 3))
         if not 0 <= study_hour <= 23 or not 0.25 <= duration_hours <= 8 or not 1 <= difficulty <= 5:
@@ -1134,8 +1059,15 @@ def retention_scenario():
         commute_duration = None if commute_duration in (None, '') else float(commute_duration)
         if commute_duration is not None and not 0 <= commute_duration <= 600:
             raise ValueError()
+        trips_per_day = int(data.get('commute_trips_per_day', DEFAULT_COMMUTE_TRIPS_PER_DAY))
+        if not 0 <= trips_per_day <= 4:
+            raise ValueError()
     except (TypeError, ValueError):
-        return jsonify({'error': 'Use a valid study time, duration, difficulty, and commute duration.'}), 400
+        return jsonify({'error': 'Use a valid study time, duration, difficulty, commute duration, and trips per day.'}), 400
+    try:
+        weights = parse_index_weights(data.get('weights'))
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
 
     raw_ref_date = data.get('reference_date')
     if raw_ref_date:
@@ -1156,7 +1088,9 @@ def retention_scenario():
     ).fetchone()
     if commute_duration is None and commute:
         commute_duration = float(commute['actual_duration_min'])
-    workload = calculate_workload_metrics(events, reference_date=ref_date, commute_duration_min=commute_duration)
+    # Commute records and the scenario input are one-way trips; the day's travel is trips x duration.
+    daily_commute = commute_duration * trips_per_day if commute_duration is not None else None
+    workload = calculate_workload_metrics(events, reference_date=ref_date, commute_duration_min=daily_commute)
     expected_commute = float(commute['expected_duration_min']) if commute else None
     commute_deviation = commute_duration - expected_commute if commute_duration is not None and expected_commute is not None else None
 
@@ -1175,33 +1109,26 @@ def retention_scenario():
             'SELECT id, topic, created_at, score, feature_snapshot FROM quiz_attempts WHERE user_id = ? AND subject = ? AND linked_study_id IS NOT NULL AND COALESCE(is_delayed_retention, 0) = 0 ORDER BY id',
             (user['id'], subject)
         ).fetchall()]
-        prior_scores = [float(row['score']) for row in attempts if row['score'] is not None]
-        prior_difficulty = conn.execute(
-            'SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL AND COALESCE(is_delayed_retention, 0) = 0',
-            (user['id'], subject)
-        ).fetchone()['value']
         study_session_row = conn.execute(
-            'SELECT sleep_hours, sleep_quality FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1',
+            'SELECT * FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1',
             (user['id'], subject)
         ).fetchone()
+        context = build_score_context(conn, user['id'], subject, study_session=study_session_row,
+                                      tz_name=user['timezone'])
+        context.pop('context_meta')
         calibration = conn.execute('''
             SELECT COUNT(*) AS n, AVG(prediction_error) AS mean_error
             FROM score_predictions WHERE user_id = ? AND subject = ? AND actual_score IS NOT NULL
         ''', (user['id'], subject)).fetchone()
         calibration_samples = int(calibration['n'] or 0)
         calibration_bias = -float(calibration['mean_error'] or 0.0)
-        scenario = {
-            'study_duration_hrs': duration_hours,
-            'study_hour': study_hour,
-            'subject_difficulty': difficulty,
-            'sleep_hours': study_session_row['sleep_hours'] if study_session_row else None,
-            'sleep_quality': study_session_row['sleep_quality'] if study_session_row else None,
-            'readiness_score': readiness_score,
-            'workload_score': workload['workload_score'],
-            'commute_deviation': commute_deviation,
-            'prior_subject_score': sum(prior_scores) / len(prior_scores) if prior_scores else None,
-            'prior_perceived_difficulty': float(prior_difficulty) if prior_difficulty is not None else None,
-        }
+        # What-if inputs and the scenario date's workload/commute replace the stored context.
+        scenario = {**context,
+                    'study_duration_hrs': duration_hours,
+                    'study_hour': study_hour,
+                    'subject_difficulty': difficulty,
+                    'workload_score': workload['workload_score'],
+                    'commute_deviation': commute_deviation}
         prediction = predict_subject_score(attempts, scenario, calibration_bias, calibration_samples)
         if prediction.get('status') == 'personalized_subject_model':
             subject_forecasts.append({
@@ -1218,20 +1145,31 @@ def retention_scenario():
 
     # Each component stays visible so the student can see what changed.
     components = {}
+    missing = {}
     if subject_forecasts:
         components['score_model_context'] = round(sum(item['score'] for item in subject_forecasts) / len(subject_forecasts), 1)
+    else:
+        missing['score_model_context'] = f'No subject has {SCORE_MIN_SAMPLES} linked quiz attempts yet.'
     if readiness_score is not None:
         components['fatigue_readiness'] = round(readiness_score, 1)
+    else:
+        missing['fatigue_readiness'] = fatigue.get('message') or 'No fatigue estimate available.'
     if events:
         components['timetable_availability'] = round(max(0.0, 100.0 - float(workload['workload_score'])), 1)
+    else:
+        missing['timetable_availability'] = 'No confirmed timetable or calendar events.'
     available_hours = None
     if commute_duration is not None and events:
-        available_hours = round(max(0.0, 16.0 - float(workload['class_hours_day']) - commute_duration / 60.0), 1)
+        available_hours = round(max(0.0, 16.0 - float(workload['class_hours_day']) - daily_commute / 60.0), 1)
         components['commute_time_availability'] = round(100.0 * available_hours / 16.0, 1)
+    else:
+        missing['commute_time_availability'] = ('No commute record or scenario commute duration.' if commute_duration is None
+                                                else 'Needs confirmed timetable events to compute free time.')
 
-    retention_index = (round(sum(components.values()) / 4.0, 1)
-                       if len(components) == 4 else None)
-    available_windows = recommend_study_windows(events)
+    contributions = {key: round(weights[key] * value, 1) for key, value in components.items()}
+    retention_index = (round(sum(weights[key] * value for key, value in components.items()), 1)
+                       if len(components) == len(INDEX_COMPONENTS) else None)
+    available_windows = recommend_study_windows(events, reference_date=ref_date, commute_one_way_min=commute_duration)
     start_minute = study_hour * 60
     end_minute = start_minute + duration_hours * 60
 
@@ -1274,7 +1212,12 @@ def retention_scenario():
         'index_label': 'Overall retention scenario index',
         'components': components,
         'component_count': len(components),
-        'component_total': 4,
+        'component_total': len(INDEX_COMPONENTS),
+        'weights': weights,
+        'contributions': contributions,
+        'missing_components': missing,
+        'commute_rule': {'one_way_duration_min': commute_duration, 'trips_per_day': trips_per_day,
+                         'daily_commute_min': daily_commute},
         'score_model_subjects': subject_forecasts,
         'fatigue_estimate': fatigue,
         'workload_metrics': workload,
@@ -1285,12 +1228,18 @@ def retention_scenario():
         'study_hour': study_hour,
         'study_time_conflict': conflicts,
         'scenario': {'study_hour': study_hour, 'study_duration': duration_hours,
-                     'subject_difficulty': difficulty, 'commute_duration_min': commute_duration},
-        'method': 'Proposed equal-weight mean of four 0-100 components: mean eligible subject score-model forecasts, inverse wearable fatigue category, inverse recorded timetable workload, and remaining waking-hour capacity after recorded classes and scenario commute. The index is withheld unless all four components are available. These weights are a transparent design choice, not a validated retention model.',
+                     'subject_difficulty': difficulty, 'commute_duration_min': commute_duration,
+                     'commute_trips_per_day': trips_per_day},
+        'method': ('Weighted mean of four 0-100 components (equal weights unless the request sets them): mean eligible '
+                   'subject score-model forecasts, inverse wearable fatigue category, inverse recorded timetable workload, '
+                   'and remaining waking-hour capacity after classes and the day\'s commute (one-way duration x trips per day). '
+                   'The index is withheld unless all four components are available. Weights are a transparent design choice, '
+                   'not a validated retention model. Workload and commute deviation are also score-model inputs, so they '
+                   'can influence the index twice; this overlap is not calibrated.'),
         'warning': 'This is an experimental scenario index, not a delayed-retention score or evidence that changing commute or study time causes better retention. Actual retention prediction requires delayed quiz outcomes.',
         'message': ('All four real-data components are available.' if retention_index is not None
                     else 'The overall index appears when a trained score model, fatigue estimate, saved timetable context, and commute scenario are all available.'),
-        'score_model_minimum_samples': 10,
+        'score_model_minimum_samples': SCORE_MIN_SAMPLES,
         'recommended_window_count': len(available_windows),
     })
 
@@ -1668,26 +1617,6 @@ def submit_quiz_score():
                 raise ValueError('Quiz subject and study-session subject do not match.')
             subject = values['subject']
             linked_session_id = insert_study_session(conn, user['id'], values)
-            fatigue_estimate = get_fatigue_estimate(conn, user['id'])
-            readiness_score = (100.0 * (4 - fatigue_estimate['fatigue_code']) / 4
-                               if fatigue_estimate.get('fatigue_code') is not None else None)
-            events = load_academic_events(conn, user['id'])
-            workload = calculate_workload_metrics(events)
-            commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
-            prior = conn.execute('SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?', (user['id'], subject)).fetchone()['score']
-            prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL', (user['id'], subject)).fetchone()['value']
-            feature_snapshot = json.dumps({
-                'study_duration_hrs': float(values['duration_min']) / 60,
-                'study_hour': datetime.now().hour,
-                'subject_difficulty': quiz_difficulty_level(difficulty),
-                'sleep_hours': values['sleep_hours'],
-                'sleep_quality': values['sleep_quality'],
-                'readiness_score': readiness_score,
-                'workload_score': workload['workload_score'],
-                'commute_deviation': commute['deviation_min'] if commute else None,
-                'prior_subject_score': float(prior) if prior is not None else None,
-                'prior_perceived_difficulty': float(prior_difficulty) if prior_difficulty is not None else None,
-            })
         elif subject:
             # A quiz started from Study tools still belongs to the latest confirmed
             # session for that subject when the caller did not pass an explicit link.
@@ -1697,29 +1626,13 @@ def submit_quiz_score():
             ).fetchone()
             if prior_session:
                 linked_session_id = prior_session['id']
-        if linked_session_id and feature_snapshot is None:
+        if linked_session_id:
+            # Training snapshot: the same point-in-time context the forecast uses, taken now,
+            # before this attempt is stored, so it is never part of its own history.
             session_row = conn.execute('SELECT * FROM study_sessions WHERE id = ?', (linked_session_id,)).fetchone()
-            values = dict(session_row)
-            events = load_academic_events(conn, user['id'])
-            workload = calculate_workload_metrics(events)
-            commute = conn.execute('SELECT deviation_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1', (user['id'],)).fetchone()
-            prior = conn.execute('SELECT AVG(score) AS score FROM quiz_attempts WHERE user_id = ? AND subject = ?', (user['id'], subject)).fetchone()['score']
-            prior_difficulty = conn.execute('SELECT AVG(perceived_difficulty) AS value FROM quiz_attempts WHERE user_id = ? AND subject = ? AND perceived_difficulty IS NOT NULL', (user['id'], subject)).fetchone()['value']
-            fatigue_estimate = get_fatigue_estimate(conn, user['id'])
-            readiness_score = (100.0 * (4 - fatigue_estimate['fatigue_code']) / 4
-                               if fatigue_estimate.get('fatigue_code') is not None else None)
-            hour_row = conn.execute("SELECT CAST(strftime('%H', ?) AS INTEGER) AS hour", (values['start_time'],)).fetchone()
-            feature_snapshot = json.dumps({
-                'study_duration_hrs': float(values['duration_min']) / 60,
-                'study_hour': hour_row['hour'],
-                'subject_difficulty': quiz_difficulty_level(difficulty),
-                'sleep_hours': values.get('sleep_hours'), 'sleep_quality': values.get('sleep_quality'),
-                'readiness_score': readiness_score,
-                'workload_score': workload['workload_score'],
-                'commute_deviation': commute['deviation_min'] if commute else None,
-                'prior_subject_score': float(prior) if prior is not None else None,
-                'prior_perceived_difficulty': float(prior_difficulty) if prior_difficulty is not None else None,
-            })
+            feature_snapshot = json.dumps(build_score_context(
+                conn, user['id'], subject, study_session=session_row,
+                quiz_difficulty=difficulty, tz_name=user['timezone']))
         prediction_row = None
         raw_prediction_id = data.get('score_prediction_id')
         if raw_prediction_id not in (None, ''):
@@ -1871,6 +1784,7 @@ def _register_blueprints(flask_app):
         ('routes_retention', 'retention_bp'),
         ('routes_meaning', 'meaning_bp'),
         ('routes_commute', 'commute_bp'),
+        ('routes_health', 'health_bp'),
     ):
         try:
             mod = importlib.import_module(module_name)
