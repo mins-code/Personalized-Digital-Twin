@@ -11,7 +11,7 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 
 from db import init_db, get_db, hash_password, check_password, is_legacy_password_hash
-from models import (FATIGUE_FEATURES, predict_wearable_fatigue, calculate_workload_metrics, recommend_study_windows,
+from models import (FATIGUE_FEATURES, MANUAL_FATIGUE_FEATURES, predict_wearable_fatigue, predict_personal_fatigue, calculate_workload_metrics, recommend_study_windows,
                     predict_subject_score, SCORE_CALIBRATION_MIN_SAMPLES)
 from rag_engine import (
     extract_text_from_pdf, extract_pdf_chunks, generate_quiz_questions, summarize_text, classify_document,
@@ -76,24 +76,72 @@ def parse_study_session(data):
                 raise ValueError()
             return int(val) if integer else val
         sleep_hours = optional_number('sleep_hours', 0, 18)
+        fatigue_features = {
+            'sleep_efficiency_pct': optional_number('sleep_efficiency_pct', 0, 100),
+            'sleep_fragmentation_index': optional_number('sleep_fragmentation_index', 0, 1),
+            'sleep_onset_latency_min': optional_number('sleep_onset_latency_min', 0, 600),
+            'total_steps': optional_number('total_steps', 0, 100000),
+            'active_minutes': optional_number('active_minutes', 0, 1440),
+            'mvpa_minutes': optional_number('mvpa_minutes', 0, 1440),
+            'sedentary_minutes': optional_number('sedentary_minutes', 0, 1440),
+        }
+        label_raw = data.get('fatigue_label_code')
+        fatigue_label_code = None if label_raw in (None, '') else int(label_raw)
+        if fatigue_label_code is not None and fatigue_label_code not in range(5):
+            raise ValueError()
+        if fatigue_features['mvpa_minutes'] is not None and fatigue_features['active_minutes'] is not None and fatigue_features['mvpa_minutes'] > fatigue_features['active_minutes']:
+            raise ValueError('Moderate-to-vigorous activity minutes cannot exceed total active minutes.')
     except (TypeError, ValueError):
-        raise ValueError('Check duration (1–600 min), sleep (0–18 h), and 1–5 ratings.')
+        raise ValueError('Check duration, sleep, fatigue-feature ranges and the 0–4 tiredness category.')
     return {'subject': subject, 'topic': topic, 'duration_min': duration, 'sleep_hours': sleep_hours,
-            'sleep_quality': None, 'rested_rating': None, 'subject_difficulty': None}
+            'sleep_quality': None, 'rested_rating': None, 'subject_difficulty': None,
+            **fatigue_features, 'fatigue_label_code': fatigue_label_code}
 
 
 def insert_study_session(conn, user_id, values):
     cur = conn.execute('''
         INSERT INTO study_sessions (user_id, subject, topic, start_time, duration_min, is_confirmed, source,
-                                    sleep_hours, sleep_quality, rested_rating, subject_difficulty)
-        VALUES (?, ?, ?, datetime('now'), ?, 1, 'student_confirmed', ?, ?, ?, ?)
+                                    sleep_hours, sleep_quality, rested_rating, subject_difficulty,
+                                    sleep_efficiency_pct, sleep_fragmentation_index, sleep_onset_latency_min,
+                                    total_steps, active_minutes, mvpa_minutes, sedentary_minutes, fatigue_label_code)
+        VALUES (?, ?, ?, datetime('now'), ?, 1, 'student_confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (user_id, values['subject'], values['topic'], values['duration_min'], values['sleep_hours'],
-          values['sleep_quality'], values['rested_rating'], values['subject_difficulty']))
+          values['sleep_quality'], values['rested_rating'], values['subject_difficulty'],
+          values['sleep_efficiency_pct'], values['sleep_fragmentation_index'], values['sleep_onset_latency_min'],
+          values['total_steps'], values['active_minutes'], values['mvpa_minutes'], values['sedentary_minutes'],
+          values['fatigue_label_code']))
     return cur.lastrowid
 
 
 def get_fatigue_estimate(conn, user_id):
-    """Use latest recorded wearable features; manual sleep supplies duration only."""
+    """Prefer a personalized model when ready; otherwise predict with wearable/manual context."""
+    manual_rows = conn.execute(
+        '''SELECT sleep_hours, total_steps, sedentary_minutes, fatigue_label_code, start_time
+            FROM study_sessions WHERE user_id = ? AND fatigue_label_code IS NOT NULL
+            ORDER BY start_time, id''',
+        (user_id,),
+    ).fetchall()
+    observations = []
+    for item in manual_rows:
+        row = dict(item)
+        row['sleep_duration_min'] = float(row['sleep_hours']) * 60 if row.get('sleep_hours') is not None else None
+        observations.append(row)
+
+    current_session = conn.execute(
+        '''SELECT sleep_hours, total_steps, sedentary_minutes, start_time
+           FROM study_sessions WHERE user_id = ?
+             AND (sleep_hours IS NOT NULL OR total_steps IS NOT NULL OR sedentary_minutes IS NOT NULL)
+           ORDER BY start_time DESC, id DESC LIMIT 1''',
+        (user_id,),
+    ).fetchone()
+    if current_session:
+        current = dict(current_session)
+        current['sleep_duration_min'] = float(current['sleep_hours']) * 60 if current.get('sleep_hours') is not None else None
+        personal = predict_personal_fatigue(observations, current)
+        if personal:
+            personal['record_date'] = str(current.get('start_time') or '')[:10]
+            return personal
+
     columns = ', '.join(FATIGUE_FEATURES)
     row = conn.execute(
         f'SELECT record_date, {columns} FROM health_records WHERE user_id = ? ORDER BY record_date DESC, id DESC LIMIT 1',
@@ -102,16 +150,66 @@ def get_fatigue_estimate(conn, user_id):
     features = {name: (row[name] if row else None) for name in FATIGUE_FEATURES}
     sources = {name: 'wearable' for name, value in features.items() if value is not None}
     record_date = row['record_date'] if row else None
-    if features['sleep_duration_min'] is None:
-        manual_sleep = conn.execute(
-            'SELECT sleep_hours, date(start_time) AS record_date FROM study_sessions WHERE user_id = ? AND sleep_hours IS NOT NULL ORDER BY start_time DESC, id DESC LIMIT 1',
-            (user_id,)
-        ).fetchone()
-        if manual_sleep:
-            features['sleep_duration_min'] = float(manual_sleep['sleep_hours']) * 60
-            sources['sleep_duration_min'] = 'manual sleep duration'
-            record_date = manual_sleep['record_date']
-    return predict_wearable_fatigue(features, sources, record_date)
+    observed_features = set(name for name, value in features.items() if value is not None)
+    manual_values = {}
+    if current_session:
+        current = dict(current_session)
+        if current.get('sleep_hours') is not None:
+            manual_values['sleep_duration_min'] = float(current['sleep_hours']) * 60
+        for name in ('total_steps', 'sedentary_minutes'):
+            if current.get(name) is not None:
+                manual_values[name] = float(current[name])
+        # Manual entries replace the same fields only when they are newer than the wearable sample.
+        manual_date = str(current.get('start_time') or '')[:10]
+        if manual_values:
+            if record_date and manual_date < str(record_date):
+                manual_values = {}
+            else:
+                features.update(manual_values)
+                sources.update({name: 'manual study-log input' for name in manual_values})
+                observed_features.update(manual_values)
+                record_date = manual_date
+
+    # When a user's history contains full health records, borrow only the missing
+    # dimensions from that user's closest prior record using the manually supplied
+    # sleep/step/sedentary values. The classifier's fitted median imputer handles
+    # any dimensions still unavailable.
+    query_features = {name: value for name, value in manual_values.items() if value is not None}
+    inferred_count = 0
+    if query_features:
+        history_rows = conn.execute(
+            f"SELECT {', '.join(FATIGUE_FEATURES)} FROM health_records WHERE user_id = ? ORDER BY record_date DESC, id DESC LIMIT 180",
+            (user_id,),
+        ).fetchall()
+        scales = {'sleep_duration_min': 240.0, 'total_steps': 10000.0, 'sedentary_minutes': 400.0}
+        candidates = []
+        for history in history_rows:
+            shared = [name for name in query_features if history[name] is not None]
+            if not shared:
+                continue
+            distance = sum(((float(query_features[name]) - float(history[name])) / scales[name]) ** 2 for name in shared) / len(shared)
+            candidates.append((distance, history))
+        if candidates:
+            _, nearest = min(candidates, key=lambda item: item[0])
+            for name in FATIGUE_FEATURES:
+                if features[name] is None and nearest[name] is not None:
+                    features[name] = nearest[name]
+                    sources[name] = 'similar prior health record'
+                    inferred_count += 1
+
+    prediction = predict_wearable_fatigue(features, sources, record_date)
+    prediction['features_available'] = len(observed_features)
+    prediction['available_features'] = sorted(observed_features)
+    prediction['features_directly_observed'] = len(observed_features)
+    prediction['features_inferred_from_history'] = inferred_count
+    prediction['features_remaining_median_imputed'] = max(0, len(FATIGUE_FEATURES) - len(observed_features) - inferred_count)
+    if query_features:
+        prediction['message'] = (
+            'Experimental estimate from the trained wearable-feature model. ' +
+            (f'{inferred_count} missing features were filled from your closest prior health record; ' if inferred_count else '') +
+            f'{prediction["features_remaining_median_imputed"]} remaining features were median-imputed.'
+        )
+    return prediction
 
 
 def load_academic_events(conn, user_id):
@@ -187,13 +285,16 @@ def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
     record_created = False
     try:
         update_upload_job(job_id, stage='Extracting PDF text', progress=0.12)
-        chunks = extract_pdf_chunks(temp_path)
-        if not chunks:
-            raise ValueError('This PDF has no extractable text. Scanned PDFs are not supported yet.')
-        extracted_text = '\n'.join(item['text'] for item in chunks)
-
-        update_upload_job(job_id, stage='Classifying subject with Gemini', progress=0.32)
-        classification = classify_document(extracted_text)
+        chunks = []
+        classification = {'subject': 'Unclassified', 'confidence': 0.0}
+        try:
+            chunks = extract_pdf_chunks(temp_path)
+            if chunks:
+                extracted_text = '\n'.join(item['text'] for item in chunks)
+                update_upload_job(job_id, stage='Classifying subject with Gemini', progress=0.32)
+                classification = classify_document(extracted_text)
+        except Exception:
+            chunks = []
         subject_event = upload_subject_events[job_id]
         update_upload_job(job_id, status='awaiting_subject', stage='Confirm the subject folder', progress=0.38,
                           suggested_subject=classification['subject'], subject_confidence=classification.get('confidence'))
@@ -226,15 +327,18 @@ def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
         finally:
             conn.close()
 
-        update_upload_job(job_id, stage=f'Saved in {subject}; indexing {len(chunks)} chunks', progress=0.58,
-                          subject=subject, chunk_count=len(chunks))
-        def report_embedding_progress(done, total):
-            update_upload_job(job_id, stage=f'Indexing PDF chunks ({done}/{total})',
-                              progress=0.58 + (0.34 * done / max(1, total)))
+        if chunks:
+            update_upload_job(job_id, stage=f'Saved in {subject}; indexing {len(chunks)} chunks', progress=0.58,
+                              subject=subject, chunk_count=len(chunks))
+            def report_embedding_progress(done, total):
+                update_upload_job(job_id, stage=f'Indexing PDF chunks ({done}/{total})',
+                                  progress=0.58 + (0.34 * done / max(1, total)))
 
-        indexed_chunks = index_document(user_id, stored_filename, subject, chunks,
-                                        progress_callback=report_embedding_progress)
-        indexed = True
+            indexed_chunks = index_document(user_id, stored_filename, subject, chunks,
+                                            progress_callback=report_embedding_progress)
+            indexed = True
+        else:
+            indexed_chunks = 0
 
         update_upload_job(job_id, status='completed', stage='Ready in subject folder', progress=1.0,
                           filename=stored_filename, subject=subject, chunk_count=indexed_chunks)
@@ -847,11 +951,21 @@ def commute_api():
     conn = get_db()
     if request.method == 'POST':
         data = request.json or {}
-        direction = data.get('direction', 'home_to_college')
+        direction = str(data.get('direction') or 'home_to_college').strip()
+        trip_date = str(data.get('trip_date') or date.today().isoformat()).strip()
+        departure_time = data.get('departure_time') or None
+        if direction not in ('home_to_college', 'college_to_home'):
+            conn.close()
+            return jsonify({'error': 'Choose a valid commute direction.'}), 400
+        try:
+            datetime.strptime(trip_date, '%Y-%m-%d')
+        except ValueError:
+            conn.close()
+            return jsonify({'error': 'Trip date must use YYYY-MM-DD format.'}), 400
         try:
             expected = float(data.get('expected_duration_min'))
             actual = float(data.get('actual_duration_min'))
-            if expected <= 0 or actual <= 0:
+            if not (0 < expected <= 480 and 0 < actual <= 480):
                 raise ValueError()
         except (TypeError, ValueError):
             conn.close()
@@ -859,9 +973,11 @@ def commute_api():
         deviation = round(actual - expected, 1)
 
         conn.execute('''
-            INSERT INTO commute_records (user_id, trip_date, direction, expected_duration_min, actual_duration_min, deviation_min)
-            VALUES (?, date('now'), ?, ?, ?, ?)
-        ''', (user['id'], direction, expected, actual, deviation))
+            INSERT INTO commute_records (
+                user_id, trip_date, direction, expected_duration_min, actual_duration_min,
+                deviation_min, departure_time, provider
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'manual')
+        ''', (user['id'], trip_date, direction, expected, actual, deviation, departure_time))
         conn.commit()
         conn.close()
         return jsonify({'success': True, 'message': 'Commute record added', 'deviation_min': deviation})
@@ -1398,26 +1514,33 @@ def generate_quiz():
     except (TypeError, ValueError):
         return jsonify({'error': 'Question count must be between 1 and 20'}), 400
     difficulty = str(data.get('difficulty', 'medium'))
-    selected_files = data.get('selected_files', [])
+    selected_files = data.get('selected_files') or []
+    description = str(data.get('description') or '').strip()
     if difficulty not in ('easy', 'medium', 'hard'):
         return jsonify({'error': 'Difficulty must be easy, medium, or hard'}), 400
-    if not isinstance(selected_files, list) or not selected_files:
-        return jsonify({'error': 'Select at least one uploaded study document'}), 400
+    if not isinstance(selected_files, list):
+        return jsonify({'error': 'selected_files must be a list'}), 400
 
-    conn = get_db()
-    placeholders = ','.join('?' for _ in selected_files)
-    owned_files = conn.execute(
-        f'SELECT filename, subject FROM syllabuses WHERE user_id = ? AND category = ? AND filename IN ({placeholders})',
-        (user['id'], 'study_pdf', *selected_files)
-    ).fetchall()
-    conn.close()
-    if len(owned_files) != len(set(selected_files)) or any((r['subject'] or 'Unclassified') != subject for r in owned_files):
-        return jsonify({'error': 'Select uploaded PDFs from the chosen subject only.'}), 400
+    owned_files = []
+    if selected_files:
+        conn = get_db()
+        placeholders = ','.join('?' for _ in selected_files)
+        owned_files = conn.execute(
+            f'SELECT filename, subject FROM syllabuses WHERE user_id = ? AND category = ? AND filename IN ({placeholders})',
+            (user['id'], 'study_pdf', *selected_files)
+        ).fetchall()
+        conn.close()
+        if len(owned_files) != len(set(selected_files)) or any((r['subject'] or 'Unclassified') != subject for r in owned_files):
+            return jsonify({'error': 'Select uploaded PDFs from the chosen subject only.'}), 400
     try:
-        query = 'key concepts definitions and important facts' if str(topic).strip().lower() in {'all', 'all topics', 'everything'} else topic
-        passages = get_indexed_passages(user['id'], owned_files, query, max(8, min(18, quantity * 2)))
-        questions = generate_quiz_questions(topic, quantity=quantity, difficulty=difficulty,
-                                            retrieved_passages=passages)
+        if owned_files:
+            query = 'key concepts definitions and important facts' if str(topic).strip().lower() in {'all', 'all topics', 'everything'} else topic
+            passages = get_indexed_passages(user['id'], owned_files, query, max(8, min(18, quantity * 2)))
+            questions = generate_quiz_questions(topic, quantity=quantity, difficulty=difficulty,
+                                                retrieved_passages=passages)
+        else:
+            questions = generate_quiz_questions(topic, quantity=quantity, difficulty=difficulty,
+                                                subject=subject, description=description)
     except GeminiConfigurationError as exc:
         return jsonify({'error': str(exc)}), 503
     except GeminiGenerationError as exc:

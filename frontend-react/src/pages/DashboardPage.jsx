@@ -283,7 +283,9 @@ export default function DashboardPage() {
                 </p>
                 <span style={{ fontSize: '0.7rem', color: '#4ade80' }}>
                   {fatigue_estimate?.message || 'Wearable sync is not connected. Optional manual sleep duration is available.'}
-                  {` · ${fatigue_estimate?.features_available || 0}/${fatigue_estimate?.features_total || 16} model features available`}
+                  {` · ${fatigue_estimate?.features_directly_observed ?? fatigue_estimate?.features_available ?? 0}/${fatigue_estimate?.features_total || 16} directly observed`}
+                  {fatigue_estimate?.features_inferred_from_history ? ` · ${fatigue_estimate.features_inferred_from_history} inferred from your history` : ''}
+                  {fatigue_estimate?.features_remaining_median_imputed ? ` · ${fatigue_estimate.features_remaining_median_imputed} median-imputed` : ''}
                 </span>
               </div>
 

@@ -500,11 +500,6 @@ def generate_delayed_quiz(schedule_id: int):
                 (user["id"], schedule["subject"]),
             ).fetchall()
 
-        if not owned_files:
-            return jsonify({
-                "error": f"No uploaded study PDFs were found for {schedule['subject']}. Upload material before generating a delayed quiz."
-            }), 400
-
         # Gather prior quiz questions for this user + subject + topic so we avoid repeats.
         prior_rows = conn.execute(
             """
@@ -530,7 +525,11 @@ def generate_delayed_quiz(schedule_id: int):
     )
 
     try:
-        passages = _get_indexed_passages(user["id"], owned_files, query, max(8, min(18, quantity * 2 + 2)))
+        passages = (
+            _get_indexed_passages(user["id"], owned_files, query, max(8, min(18, quantity * 2 + 2)))
+            if owned_files
+            else None
+        )
         if prior_texts:
             avoid_excerpt = "; ".join(t[:160] for t in prior_texts[:12])
             augmented_topic = (
@@ -547,6 +546,7 @@ def generate_delayed_quiz(schedule_id: int):
             quantity=request_qty,
             difficulty=difficulty,
             retrieved_passages=passages,
+            subject=schedule["subject"],
         )
     except rag_engine.GeminiConfigurationError as exc:
         return jsonify({"error": str(exc)}), 503
@@ -1001,6 +1001,7 @@ def model_status_api():
             SELECT subject, COUNT(*) AS n, MAX(created_at) AS last_attempt_at
             FROM quiz_attempts
             WHERE user_id = ? AND subject IS NOT NULL AND linked_study_id IS NOT NULL
+              AND COALESCE(is_delayed_retention, 0) = 0
             GROUP BY subject
             ORDER BY n DESC, subject ASC
             """,

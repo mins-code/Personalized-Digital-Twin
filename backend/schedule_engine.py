@@ -4,9 +4,16 @@ import os
 import re
 from datetime import datetime
 
-import fitz
+try:
+    import fitz
+    _FITZ_IMPORT_ERROR = None
+except (ImportError, OSError) as exc:
+    fitz = None
+    _FITZ_IMPORT_ERROR = str(exc)
 from google import genai
 from google.genai import types
+
+_PDF_READ_ERRORS = (OSError, RuntimeError) + ((fitz.FileDataError,) if fitz else ())
 
 MAX_SCHEDULE_PAGES = 12
 DAYS = {
@@ -106,6 +113,11 @@ def _source_parts(path, mime_type):
     extracted_text = []
     warnings = []
     if mime_type == 'application/pdf':
+        if fitz is None:
+            raise ValueError(
+                "Reading timetable PDFs is unavailable because Windows blocked PyMuPDF's native component. "
+                "Ask your administrator to allow the installed PyMuPDF package, then restart CogniSync."
+            )
         try:
             with fitz.open(path) as document:
                 if not document.page_count:
@@ -120,7 +132,7 @@ def _source_parts(path, mime_type):
                     # merged cells, multi-period blocks and visual legends survive.
                     pixmap = page.get_pixmap(matrix=fitz.Matrix(1.55, 1.55), alpha=False)
                     parts.append(types.Part.from_bytes(data=pixmap.tobytes('png'), mime_type='image/png'))
-        except (fitz.FileDataError, OSError, RuntimeError) as exc:
+        except _PDF_READ_ERRORS as exc:
             raise ValueError(f'Could not read this PDF: {exc}') from exc
     else:
         with open(path, 'rb') as source:

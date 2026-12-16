@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
@@ -158,6 +158,69 @@ def predict_wearable_fatigue(features: Dict[str, Any], feature_sources: Dict[str
             "class_probabilities": class_probabilities,
             **base,
             "message": "Experimental estimate from the trained wearable-feature model. Missing inputs were median-imputed by its training pipeline."}
+
+
+MANUAL_FATIGUE_FEATURES = (
+    "sleep_duration_min",
+    "total_steps",
+    "sedentary_minutes",
+)
+PERSONAL_FATIGUE_MIN_SAMPLES = 10
+
+
+def predict_personal_fatigue(observations: List[Dict[str, Any]], current_features: Dict[str, Any]):
+    """Refit a per-user classifier from labeled observations with 3 manual features.
+
+    Returns None until there are at least ten complete, self-labeled rows and a
+    complete current feature vector. This is experimental user-level calibration,
+    separate from the shared wearable model.
+    """
+    eligible = []
+    for row in observations or []:
+        try:
+            label = int(row.get("fatigue_label_code"))
+            vals = [float(row.get(name)) for name in MANUAL_FATIGUE_FEATURES]
+            if label in range(5) and all(math.isfinite(v) for v in vals):
+                eligible.append((vals, label))
+        except (TypeError, ValueError):
+            continue
+    if len(eligible) < PERSONAL_FATIGUE_MIN_SAMPLES:
+        return None
+    try:
+        current = [float(current_features.get(name)) for name in MANUAL_FATIGUE_FEATURES]
+        if not all(math.isfinite(v) for v in current):
+            return None
+        X = np.asarray([row[0] for row in eligible], dtype=float)
+        y = np.asarray([row[1] for row in eligible], dtype=int)
+        model = make_pipeline(
+            SimpleImputer(strategy="median"),
+            RandomForestClassifier(n_estimators=250, min_samples_leaf=2, class_weight="balanced", random_state=42),
+        )
+        model.fit(X, y)
+        probabilities = model.predict_proba(np.asarray([current], dtype=float))[0]
+        classes = [int(value) for value in model.named_steps["randomforestclassifier"].classes_]
+        predicted = int(model.predict(np.asarray([current], dtype=float))[0])
+        return {
+            "status": "prediction",
+            "fatigue_label": FATIGUE_LABELS[predicted],
+            "fatigue_code": predicted,
+            "confidence": round(float(probabilities[classes.index(predicted)]) * 100, 1),
+            "class_probabilities": {FATIGUE_LABELS[c]: round(float(p), 4) for c, p in zip(classes, probabilities)},
+            "model_used": "Per-student Random Forest refit from self-reported fatigue and 3 manual features",
+            "target": "Student self-reported tiredness category (5 levels)",
+            "training_samples": len(eligible),
+            "minimum_samples": PERSONAL_FATIGUE_MIN_SAMPLES,
+            "features_available": len(MANUAL_FATIGUE_FEATURES),
+            "features_total": len(FATIGUE_FEATURES),
+            "coverage_percent": 50.0,
+            "available_features": list(MANUAL_FATIGUE_FEATURES),
+            "feature_sources": ["manual study-log inputs"],
+            "experimental": True,
+            "personalized": True,
+            "message": "Experimental per-student model refit from your labeled study-log observations; not a clinical assessment.",
+        }
+    except Exception:
+        return None
 
 
 # --------------------------------------------------------------------------- #

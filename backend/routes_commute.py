@@ -185,6 +185,72 @@ def commute_locations():
     return jsonify({"success": True, **_serialize_locations(refreshed)}), 200
 
 
+@commute_bp.route("/api/commute/weekday-summary", methods=["GET"])
+def commute_weekday_summary():
+    """Return active timetable return-home times and observed weekday commute averages."""
+    user = _get_current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    conn = get_db()
+    try:
+        today = datetime.now(timezone.utc).date().isoformat()
+        class_rows = conn.execute(
+            """
+            SELECT e.day_of_week, MAX(e.end_time) AS last_class_end
+            FROM academic_events e
+            LEFT JOIN academic_schedules s ON s.id = e.schedule_id
+            WHERE e.user_id = ? AND e.is_confirmed = 1 AND lower(e.event_type) = 'class'
+              AND e.day_of_week BETWEEN 0 AND 4
+              AND (e.schedule_id IS NULL OR s.is_active = 1)
+              AND (s.effective_from IS NULL OR s.effective_from = '' OR s.effective_from <= ?)
+              AND (s.effective_to IS NULL OR s.effective_to = '' OR s.effective_to >= ?)
+              AND e.end_time IS NOT NULL
+            GROUP BY e.day_of_week
+            """,
+            (user["id"], today, today),
+        ).fetchall()
+        class_ends = {int(row["day_of_week"]): row["last_class_end"] for row in class_rows}
+
+        commute_rows = conn.execute(
+            """
+            SELECT CAST(strftime('%w', trip_date) AS INTEGER) AS sqlite_weekday,
+                   COUNT(*) AS trip_count,
+                   AVG(actual_duration_min) AS average_actual_min,
+                   AVG(expected_duration_min) AS average_expected_min
+            FROM commute_records
+            WHERE user_id = ? AND direction = 'college_to_home' AND is_confirmed = 1
+              AND trip_date IS NOT NULL
+            GROUP BY sqlite_weekday
+            """,
+            (user["id"],),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    # Python weekday: Monday=0. SQLite %w: Sunday=0.
+    commute_by_day = {
+        (int(row["sqlite_weekday"]) - 1) % 7: {
+            "trip_count": int(row["trip_count"] or 0),
+            "average_actual_min": round(float(row["average_actual_min"]), 1) if row["average_actual_min"] is not None else None,
+            "average_expected_min": round(float(row["average_expected_min"]), 1) if row["average_expected_min"] is not None else None,
+        }
+        for row in commute_rows
+    }
+    weekdays = []
+    for day in range(5):
+        stats = commute_by_day.get(day, {})
+        weekdays.append({
+            "day_of_week": day,
+            "day_name": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")[day],
+            "last_class_end": class_ends.get(day),
+            "trip_count": stats.get("trip_count", 0),
+            "average_actual_min": stats.get("average_actual_min"),
+            "average_expected_min": stats.get("average_expected_min"),
+        })
+    return jsonify({"weekdays": weekdays}), 200
+
+
 @commute_bp.route("/api/commute/estimate", methods=["POST"])
 def estimate_commute():
     user = _get_current_user()

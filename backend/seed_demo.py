@@ -91,7 +91,7 @@ def seed_demo_database(
                 home_lat, home_lng, college_lat, college_lng,
                 commute_tracking_opt_in, commute_paused, google_health_connected
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 1)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0)
             """,
             (
                 student_id,
@@ -99,12 +99,12 @@ def seed_demo_database(
                 "America/New_York",
                 "CogniSync Demo Institute of Technology",
                 "Spring 2026",
-                "Central Square, Cambridge, MA",
-                "Engineering Hall, Boston, MA",
-                42.3655,
-                -71.1038,
-                42.3505,
-                -71.1054,
+                "Indiranagar, Bengaluru, Karnataka",
+                "RV College of Engineering, Mysuru Road, Bengaluru",
+                12.9699,
+                77.6499,
+                12.9237,
+                77.4987,
             ),
         )
         user_id = cur.lastrowid
@@ -208,7 +208,8 @@ def seed_demo_database(
                 (user_id, title, subj, ev_type, st, et, ev_date, "demo/spring_2026_calendar.pdf", calendar_id),
             )
 
-        # 4. 5 commute_records rows
+        # 4. Recent commute records, including repeated College -> Home trips for
+        # every weekday so the return-home averages have a useful starting point.
         commute_specs = [
             (4, "home_to_college", 24.0, 29.5, "08:05", "08:35", "osrm"),
             (3, "college_to_home", 24.0, 26.0, "17:10", "17:36", "osrm"),
@@ -220,7 +221,7 @@ def seed_demo_database(
             tdate = (today - timedelta(days=days_ago)).isoformat()
             deviation = round(actual - expected, 1)
             meta = json.dumps({
-                "distance_km": 6.4,
+                "distance_km": 21.5,
                 "traffic_aware": False,
                 "synthetic_demo": True,
             })
@@ -245,6 +246,57 @@ def seed_demo_database(
                     provider,
                     f"demo-commute-{idx:02d}",
                     meta,
+                ),
+            )
+
+        # Three prior examples per weekday; departure is the timetable's final
+        # class end plus a 30-minute wait. These are visibly synthetic fixtures.
+        class_end_by_weekday = {0: "14:30", 1: "11:30", 2: "15:30", 3: "11:00", 4: "12:30"}
+        weekday_return_specs = []
+        return_deviations = (-3.0, 6.0, 1.5)
+        for weekday, last_class_end in class_end_by_weekday.items():
+            for week_index in range(1, 4):
+                days_back = 7 * week_index + (today.weekday() - weekday)
+                trip_day = today - timedelta(days=days_back)
+                end_hour, end_minute = (int(part) for part in last_class_end.split(":"))
+                departure_minute = end_hour * 60 + end_minute + 30
+                departure_hour, departure_minute = divmod(departure_minute, 60)
+                expected = 27.0 + weekday % 3
+                actual = round(expected + return_deviations[week_index - 1], 1)
+                departure = f"{departure_hour:02d}:{departure_minute:02d}"
+                arrival_total = departure_hour * 60 + departure_minute + int(actual)
+                arrival_hour, arrival_minute = divmod(arrival_total, 60)
+                weekday_return_specs.append((
+                    trip_day.isoformat(), expected, actual,
+                    departure, f"{arrival_hour:02d}:{arrival_minute:02d}", weekday, week_index,
+                ))
+
+        for offset, (trip_day, expected, actual, dep_hm, arr_hm, weekday, week_index) in enumerate(
+            weekday_return_specs, start=len(commute_specs) + 1
+        ):
+            deviation = round(actual - expected, 1)
+            meta = json.dumps({
+                "distance_km": 21.5,
+                "traffic_aware": False,
+                "synthetic_demo": True,
+                "seeded_from_timetable": True,
+                "wait_after_last_class_min": 30,
+                "weekday": weekday,
+                "week_index": week_index,
+            })
+            conn.execute(
+                """
+                INSERT INTO commute_records (
+                    user_id, trip_date, direction, expected_duration_min, actual_duration_min,
+                    deviation_min, is_confirmed, departure_time, arrival_time, provider,
+                    confidence, idempotency_key, route_metadata
+                )
+                VALUES (?, ?, 'college_to_home', ?, ?, ?, 1, ?, ?, 'synthetic_demo', 1.0, ?, ?)
+                """,
+                (
+                    user_id, trip_day, expected, actual, deviation,
+                    f"{trip_day}T{dep_hm}:00Z", f"{trip_day}T{arr_hm}:00Z",
+                    f"demo-return-{weekday}-{week_index}", meta,
                 ),
             )
 
@@ -568,7 +620,7 @@ def seed_demo_database(
             "delayed_pending_schedules": len(pending_delayed_specs),
             "resolved_score_predictions": len(resolved_targets),
             "pending_score_predictions": 2,
-            "commute_records": len(commute_specs),
+            "commute_records": len(commute_specs) + len(weekday_return_specs),
             "health_records": len(health_rows),
             "subjects": ["Algorithms", "Operating Systems"],
             "synthetic": True,

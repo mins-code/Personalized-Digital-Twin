@@ -75,6 +75,7 @@ export const getCommuteLocations = () => api.get('/api/commute/locations');
 export const saveCommuteLocations = (data) => api.post('/api/commute/locations', data);
 export const estimateCommuteRoute = (data) => api.post('/api/commute/estimate', data);
 export const sendCommuteEvent = (data) => api.post('/api/commute/event', data);
+export const getCommuteWeekdaySummary = () => api.get('/api/commute/weekday-summary');
 
 /* ── In-App Study Sessions ──────────────────────────────── */
 export const getStudySessions = () => api.get('/api/study-sessions');
@@ -106,8 +107,8 @@ export const saveSummary = (summary) => api.post('/api/summaries', summary);
 export const deleteSavedSummary = (id) => api.delete(`/api/summaries/${id}`);
 
 /* ── Quiz ────────────────────────────────────────────────── */
-export const generateQuiz = (topic, subject, selected_files, quantity, difficulty) =>
-  api.post('/api/generate-quiz', { topic, subject, selected_files, quantity, difficulty });
+export const generateQuiz = (topic, subject, selected_files, quantity, difficulty, description = '') =>
+  api.post('/api/generate-quiz', { topic, subject, selected_files, quantity, difficulty, description });
 export const summarizeMaterial = (selected_files, topic = '', subject = '') =>
   api.post('/api/summarize-material', { selected_files, topic, subject });
 

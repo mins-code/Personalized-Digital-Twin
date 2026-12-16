@@ -5,6 +5,8 @@ import { Line } from 'react-chartjs-2';
 import {
   getDashboardMeta,
   listSyllabuses,
+  getQuizHistory,
+  getStudySessions,
   listScorePredictions,
   predictInstant,
   getRetentionScenario,
@@ -156,11 +158,22 @@ export default function SimulatorPage() {
         setCommuteDuration(current => current === '' ? String(r.data.commute_status.actual_duration_min) : current);
       }
     }).catch(() => {});
-    listSyllabuses().then(r => {
-      const values = [...new Set((r.data.syllabuses || []).map(file => file.subject).filter(Boolean))];
-      setSubjects(values); setSubject(current => current || values[0] || '');
-    }).catch(() => {});
+    Promise.allSettled([listSyllabuses(), getQuizHistory(), getStudySessions()]).then(results => {
+      const [files, quizzes, sessions] = results;
+      const values = [
+        ...(files.status === 'fulfilled' ? (files.value.data.syllabuses || []).map(file => file.subject) : []),
+        ...(quizzes.status === 'fulfilled' ? (quizzes.value.data.attempts || quizzes.value.data.history || []).map(item => item.subject) : []),
+        ...(sessions.status === 'fulfilled' ? (sessions.value.data.sessions || []).map(item => item.subject) : []),
+      ];
+      const available = [...new Set(values.map(value => String(value || '').trim()).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b));
+      setSubjects(available);
+      setSubject(current => current && available.includes(current) ? current : (available[0] || ''));
+    });
   }, []);
+
+  const subjectModelStatus = (modelStatus?.next_quiz_score?.subjects || [])
+    .find(item => item.subject?.toLowerCase() === subject.toLowerCase());
 
   useEffect(() => {
     getModelStatus(subject ? { subject } : {})
@@ -372,9 +385,17 @@ export default function SimulatorPage() {
           <section className="glass-panel" style={{ padding: '1.5rem' }}>
             <label className="label-sm">Subject</label>
             <select className="ghost-select" value={subject} onChange={e => setSubject(e.target.value)}>
-              <option value="">Choose a classified subject</option>
-              {subjects.map(s => <option key={s} value={s}>{s}</option>)}
+              <option value="">{subjects.length ? 'Choose a subject' : 'No subjects recorded yet'}</option>
+              {subjects.map(s => {
+                const status = (modelStatus?.next_quiz_score?.subjects || [])
+                  .find(item => item.subject?.toLowerCase() === s.toLowerCase());
+                const count = status?.training_samples ?? 0;
+                return <option key={s} value={s}>{s} · {count}/{status?.minimum_samples ?? 10} linked quizzes</option>;
+              })}
             </select>
+            <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: '.45rem' }}>
+              Subjects come from your uploaded PDFs, study sessions, and quiz history. A PDF is not required to forecast a subject with logged quiz data.
+            </small>
             <div style={{ display: 'grid', gap: '1.5rem', marginTop: '1.5rem' }}>
               <label>Planned study time: {String(hour).padStart(2, '0')}:00
                 <input type="range" min="0" max="23" value={hour} onChange={e => setHour(Number(e.target.value))} /></label>
@@ -404,6 +425,11 @@ export default function SimulatorPage() {
             </div>
 
             {loading && <p style={{ color: 'var(--text-muted)' }}>Fitting model from recorded quiz attempts…</p>}
+            {subject && subjectModelStatus && (
+              <p style={{ color: 'var(--text-muted)', fontSize: '.76rem', margin: '.35rem 0' }}>
+                {subjectModelStatus.training_samples}/{subjectModelStatus.minimum_samples} eligible linked immediate quizzes · {subjectModelStatus.samples_remaining} more needed to reach the training threshold
+              </p>
+            )}
 
             <div style={{ textAlign: 'center', padding: '1.25rem 0 1rem' }}>
               <div style={{

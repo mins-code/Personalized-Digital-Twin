@@ -16,6 +16,14 @@ export default function StudyLogPage() {
     subject: '',
     duration_min: '',
     sleep_hours: '',
+    sleep_efficiency_pct: '',
+    sleep_fragmentation_index: '',
+    sleep_onset_latency_min: '',
+    total_steps: '',
+    active_minutes: '',
+    mvpa_minutes: '',
+    sedentary_minutes: '',
+    fatigue_label_code: '',
   });
   const [meta, setMeta]       = useState(null);
   const [sessions, setSessions] = useState([]);
@@ -169,7 +177,7 @@ export default function StudyLogPage() {
                 {fatigue.fatigue_label || 'No estimate yet'}
               </p>
               <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{fatigue.message || 'Wearable sync is not connected. Optional sleep duration is the only manual fatigue-model input.'}</span>
-              <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '.3rem' }}>{fatigue.features_available || 0}/{fatigue.features_total || 16} model features available · {fatigue.confidence == null ? 'no confidence estimate' : `${fatigue.confidence}% class confidence`}</span>
+              <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '.3rem' }}>{fatigue.features_directly_observed ?? fatigue.features_available ?? 0}/{fatigue.features_total || 16} directly observed · {fatigue.features_inferred_from_history || 0} inferred from your history · {fatigue.confidence == null ? 'no confidence estimate' : `${fatigue.confidence}% class confidence`}</span>
             </div>
 
             <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 10, padding: '1rem' }}>
@@ -305,7 +313,32 @@ export default function StudyLogPage() {
               <div><label className="label-sm" style={{ marginBottom: '.5rem' }}>Sleep last night (hours, optional)</label>
                 <input className="ghost-input" name="sleep_hours" type="number" min="0" max="18" step="0.5" placeholder="Optional" value={form.sleep_hours} onChange={handleChange} /></div>
             </div>
-            <p style={{ color: 'var(--text-muted)', fontSize: '.76rem', marginTop: '-1rem' }}>Without a connected wearable, you can enter sleep duration only. It maps to the models sleep-duration feature; heart rate, activity, and other wearable features cannot be entered manually. Missing features are handled by the trained models imputer.</p>
+            <details style={{ border: '1px solid rgba(255,255,255,.1)', borderRadius: 10, padding: '1rem' }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--primary)', fontWeight: 600 }}>Optional manual fatigue inputs (no wearable)</summary>
+              <p className="text-xs text-on-surface-variant" style={{ margin: '.65rem 0 1rem' }}>
+                Enter up to three values you know for the previous day. CogniSync compares them with your saved health history and uses the closest prior record to fill missing signals when possible; otherwise the trained model uses its median imputer. Your tiredness report is optional for prediction, but needed to use this row as a labeled personalization example. This is experimental, not medical advice.
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '.8rem' }}>
+                {[
+                  ['total_steps', 'Total steps (phone estimate)', '0', '100000', '1'],
+                  ['sedentary_minutes', 'Sedentary minutes', '0', '1440', '1'],
+                ].map(([name, label, min, max, step]) => <div key={name}>
+                  <label className="label-sm" htmlFor={`fatigue-${name}`} style={{ marginBottom: '.35rem' }}>{label}</label>
+                  <input id={`fatigue-${name}`} className="ghost-input" name={name} type="number" min={min} max={max} step={step} value={form[name]} onChange={handleChange} placeholder="Optional" />
+                </div>)}
+                <div>
+                  <label className="label-sm" htmlFor="fatigue-label" style={{ marginBottom: '.35rem' }}>How tired were you yesterday?</label>
+                  <select id="fatigue-label" className="ghost-select" name="fatigue_label_code" value={form.fatigue_label_code} onChange={handleChange}>
+                    <option value="">Optional</option>
+                    <option value="0">Not at all</option>
+                    <option value="1">A little bit</option>
+                    <option value="2">Somewhat</option>
+                    <option value="3">Quite a bit</option>
+                    <option value="4">Very much</option>
+                  </select>
+                </div>
+              </div>
+            </details>
 
             {msg.text && (
               <p className={msg.type === 'error' ? 'msg-error' : 'msg-success'} style={{ textAlign: 'center' }}>
@@ -364,6 +397,14 @@ export default function StudyLogPage() {
                 ['Session start', selectedSession.start_time],
                 ['Saved at', selectedSession.created_at],
                 ['Sleep last night', selectedSession.sleep_hours == null ? null : `${selectedSession.sleep_hours} hours`],
+                ['Sleep efficiency', selectedSession.sleep_efficiency_pct == null ? null : `${selectedSession.sleep_efficiency_pct}%`],
+                ['Sleep fragmentation', selectedSession.sleep_fragmentation_index],
+                ['Sleep onset latency', selectedSession.sleep_onset_latency_min == null ? null : `${selectedSession.sleep_onset_latency_min} min`],
+                ['Total steps', selectedSession.total_steps],
+                ['Active minutes', selectedSession.active_minutes],
+                ['Moderate/vigorous activity', selectedSession.mvpa_minutes == null ? null : `${selectedSession.mvpa_minutes} min`],
+                ['Sedentary minutes', selectedSession.sedentary_minutes],
+                ['Tiredness self-report', selectedSession.fatigue_label_code == null ? null : ['Not at all', 'A little bit', 'Somewhat', 'Quite a bit', 'Very much'][selectedSession.fatigue_label_code]],
               ].map(([label, value]) => <div key={label} style={{ padding: '.85rem 1rem', borderRadius: 9, background: 'rgba(255,255,255,.045)', border: '1px solid rgba(255,255,255,.07)' }}>
                 <span className="label-sm" style={{ fontSize: '.65rem' }}>{label}</span>
                 <div style={{ color: value ? 'var(--on-surface-variant)' : 'var(--text-muted)', marginTop: '.35rem', overflowWrap: 'anywhere' }}>{value || 'Not recorded'}</div>

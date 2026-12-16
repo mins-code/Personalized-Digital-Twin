@@ -106,7 +106,7 @@ export default function DelayedQuizPanel({ compact = false, subjects: propSubjec
       const res = await generateDelayedQuiz(item.id);
       const questions = res.data?.questions || [];
       if (!questions.length) {
-        setError('No questions were generated for this delayed check. Ensure your subject PDF is indexed.');
+        setError('No questions were generated for this delayed check. Try again.');
         return;
       }
       navigate('/quiz', {

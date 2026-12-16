@@ -10,12 +10,39 @@ import {
   geocodeLocation,
   getCommuteLocations,
   getCommuteRecords,
+  getCommuteWeekdaySummary,
   saveCommuteLocations,
   updateCommuteRecord,
 } from '../api';
 
 const DEFAULT_CENTER = [20.5937, 78.9629]; // Neutral fallback until pinned
 const DEFAULT_ZOOM = 5;
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+
+function localWeekday() {
+  const day = new Date().getDay();
+  return day >= 1 && day <= 5 ? day - 1 : 0;
+}
+
+function returnDeparture(dayOfWeek, lastClassEnd, bufferMinutes) {
+  if (!lastClassEnd) return null;
+  const now = new Date();
+  const date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const jsWeekday = (dayOfWeek + 1) % 7; // UI/backend weekday is Monday=0; Date uses Sunday=0.
+  let offset = (jsWeekday - date.getDay() + 7) % 7;
+  const [hours, minutes] = String(lastClassEnd).slice(0, 5).split(':').map(Number);
+  const endOfClass = new Date(date);
+  endOfClass.setDate(endOfClass.getDate() + offset);
+  endOfClass.setHours(hours, minutes, 0, 0);
+  endOfClass.setMinutes(endOfClass.getMinutes() + bufferMinutes);
+  if (offset === 0 && endOfClass <= now) endOfClass.setDate(endOfClass.getDate() + 7);
+  const pad = (n) => String(n).padStart(2, '0');
+  return {
+    date: `${endOfClass.getFullYear()}-${pad(endOfClass.getMonth() + 1)}-${pad(endOfClass.getDate())}`,
+    local: endOfClass,
+    iso: endOfClass.toISOString(),
+  };
+}
 
 function makePinIcon(letter, variant) {
   return L.divIcon({
@@ -50,6 +77,10 @@ export default function CommutePage() {
   const [paused, setPaused] = useState(false);
   const [providerInfo, setProviderInfo] = useState(null);
   const [savingLocations, setSavingLocations] = useState(false);
+  const [weekdaySummary, setWeekdaySummary] = useState([]);
+  const [selectedWeekday, setSelectedWeekday] = useState(localWeekday);
+  const [returnBuffer, setReturnBuffer] = useState(30);
+  const [planningEstimate, setPlanningEstimate] = useState(null);
 
   // Map pin mode & geocoding search
   const [pinMode, setPinMode] = useState('home'); // 'home' | 'college' | 'pan'
@@ -86,9 +117,10 @@ export default function CommutePage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [locRes, recRes] = await Promise.all([
+      const [locRes, recRes, summaryRes] = await Promise.all([
         getCommuteLocations().catch(() => ({ data: {} })),
         getCommuteRecords().catch(() => ({ data: { records: [] } })),
+        getCommuteWeekdaySummary().catch(() => ({ data: { weekdays: [] } })),
       ]);
       const loc = locRes.data || {};
       setHomeLocation(loc.home_location || '');
@@ -100,6 +132,7 @@ export default function CommutePage() {
       setOptIn(Boolean(loc.commute_tracking_opt_in));
       setPaused(Boolean(loc.commute_paused));
       setProviderInfo(loc.provider_info || null);
+      setWeekdaySummary(summaryRes.data?.weekdays || []);
 
       const list = recRes.data?.records || recRes.data?.commute_records || [];
       setRecords(Array.isArray(list) ? list : []);
@@ -137,11 +170,11 @@ export default function CommutePage() {
       if (mode === 'home') {
         setHomeLat(lat);
         setHomeLng(lng);
-        setHomeLocation((cur) => cur || `Pinned Home (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
+        setHomeLocation(`Pinned Home (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
       } else if (mode === 'college') {
         setCollegeLat(lat);
         setCollegeLng(lng);
-        setCollegeLocation((cur) => cur || `Pinned College (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
+        setCollegeLocation(`Pinned College (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
       }
     });
 
@@ -243,6 +276,14 @@ export default function CommutePage() {
   };
 
   const handleSaveLocations = async () => {
+    if (homeLocation.trim() && (homeLat == null || homeLng == null)) {
+      setError('Search for Home and select a matching map result before saving it.');
+      return;
+    }
+    if (collegeLocation.trim() && (collegeLat == null || collegeLng == null)) {
+      setError('Search for College and select a matching map result before saving it.');
+      return;
+    }
     setSavingLocations(true);
     setError('');
     setSuccess('');
@@ -294,6 +335,44 @@ export default function CommutePage() {
     }
   };
 
+  const handleEstimateReturnHome = async () => {
+    const day = weekdaySummary.find((item) => Number(item.day_of_week) === Number(selectedWeekday));
+    if (!day?.last_class_end) {
+      setError(`No confirmed last class end time is saved for ${WEEKDAYS[selectedWeekday]}. Update the timetable first.`);
+      return;
+    }
+    if (homeLat == null || homeLng == null || collegeLat == null || collegeLng == null) {
+      setError('Save both Home and College locations before estimating your trip home.');
+      return;
+    }
+    const departure = returnDeparture(Number(selectedWeekday), day.last_class_end, Number(returnBuffer));
+    if (!departure) return;
+    setEstimating(true);
+    setError('');
+    setSuccess('');
+    try {
+      const res = await estimateCommuteRoute({
+        direction: 'college_to_home',
+        origin_lat: collegeLat,
+        origin_lng: collegeLng,
+        dest_lat: homeLat,
+        dest_lng: homeLng,
+        depart_at: departure.iso,
+      });
+      setPlanningEstimate({ ...res.data, planned_departure: departure.local, trip_date: departure.date });
+      setEstimate(res.data);
+      setDirection('college_to_home');
+      setTripDate(departure.date);
+      if (res.data?.expected_duration_min != null) {
+        setExpectedMin(String(Math.round(res.data.expected_duration_min)));
+      }
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Could not estimate your return-home route.');
+    } finally {
+      setEstimating(false);
+    }
+  };
+
   const handleAddRecord = async (e) => {
     e.preventDefault();
     if (!expectedMin || !actualMin) {
@@ -309,11 +388,15 @@ export default function CommutePage() {
         trip_date: tripDate || todayIso(),
         expected_duration_min: Number(expectedMin),
         actual_duration_min: Number(actualMin),
+        departure_time: direction === 'college_to_home' && planningEstimate?.planned_departure
+          ? planningEstimate.planned_departure.toISOString()
+          : null,
       });
       setActualMin('');
       setSuccess('Commute trip logged.');
-      const recRes = await getCommuteRecords();
+      const [recRes, summaryRes] = await Promise.all([getCommuteRecords(), getCommuteWeekdaySummary()]);
       setRecords(recRes.data?.records || recRes.data?.commute_records || []);
+      setWeekdaySummary(summaryRes.data?.weekdays || []);
     } catch (err) {
       setError(err?.response?.data?.error || 'Could not add commute record.');
     } finally {
@@ -343,8 +426,9 @@ export default function CommutePage() {
       });
       setEditingId(null);
       setSuccess('Commute record updated.');
-      const recRes = await getCommuteRecords();
+      const [recRes, summaryRes] = await Promise.all([getCommuteRecords(), getCommuteWeekdaySummary()]);
       setRecords(recRes.data?.records || recRes.data?.commute_records || []);
+      setWeekdaySummary(summaryRes.data?.weekdays || []);
     } catch (err) {
       setError(err?.response?.data?.error || 'Could not update commute record.');
     }
@@ -356,6 +440,8 @@ export default function CommutePage() {
     try {
       await deleteCommuteRecord(id);
       setRecords((prev) => prev.filter((r) => r.id !== id));
+      const summaryRes = await getCommuteWeekdaySummary();
+      setWeekdaySummary(summaryRes.data?.weekdays || []);
       setSuccess('Commute record deleted.');
     } catch (err) {
       setError(err?.response?.data?.error || 'Could not delete commute record.');
@@ -463,6 +549,9 @@ export default function CommutePage() {
             <div>
               <p className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>LOCATIONS &amp; PRIVACY</p>
               <h2 style={{ fontSize: '1.35rem', marginTop: '0.15rem' }}>Home, college &amp; consent</h2>
+              <p className="text-xs text-on-surface-variant" style={{ marginTop: '0.4rem' }}>
+                Search each address, select the correct map result, then save. Editing the text clears its pin until you select a new result.
+              </p>
             </div>
 
             {/* Home search */}
@@ -473,7 +562,7 @@ export default function CommutePage() {
                   id="home-location-input"
                   className="ghost-input"
                   value={homeLocation}
-                  onChange={(e) => setHomeLocation(e.target.value)}
+                  onChange={(e) => { setHomeLocation(e.target.value); setHomeLat(null); setHomeLng(null); setHomeResults([]); setPlanningEstimate(null); }}
                   placeholder="Search home address…"
                 />
                 <button
@@ -510,7 +599,7 @@ export default function CommutePage() {
                   id="college-location-input"
                   className="ghost-input"
                   value={collegeLocation}
-                  onChange={(e) => setCollegeLocation(e.target.value)}
+                  onChange={(e) => { setCollegeLocation(e.target.value); setCollegeLat(null); setCollegeLng(null); setCollegeResults([]); setPlanningEstimate(null); }}
                   placeholder="Search campus address…"
                 />
                 <button
@@ -585,6 +674,97 @@ export default function CommutePage() {
           </section>
         </div>
 
+        {/* Timetable based return-home estimate and weekday learning */}
+        <section className="glass-panel card" style={{ display: 'grid', gap: '1.1rem' }}>
+          <div>
+            <p className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>AFTER-CLASS COMMUTE</p>
+            <h2 style={{ fontSize: '1.4rem', marginTop: '0.15rem' }}>Plan your trip home</h2>
+            <p className="text-sm text-on-surface-variant" style={{ marginTop: '0.45rem' }}>
+              Uses the last confirmed class on the selected weekday, adds your wait after class, then estimates the College → Home route at that departure time.
+            </p>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem', alignItems: 'end' }}>
+            <div>
+              <label className="label-sm" htmlFor="return-weekday" style={{ marginBottom: '0.35rem' }}>Weekday</label>
+              <select id="return-weekday" className="ghost-select" value={selectedWeekday} onChange={(e) => { setSelectedWeekday(Number(e.target.value)); setPlanningEstimate(null); }}>
+                {WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="label-sm" htmlFor="return-buffer" style={{ marginBottom: '0.35rem' }}>Wait after last class</label>
+              <select id="return-buffer" className="ghost-select" value={returnBuffer} onChange={(e) => { setReturnBuffer(Number(e.target.value)); setPlanningEstimate(null); }}>
+                <option value={30}>30 minutes</option>
+                <option value={60}>1 hour</option>
+              </select>
+            </div>
+            <div style={{ display: 'grid', gap: '0.25rem', alignSelf: 'center' }}>
+              <span className="label-sm">Last class ends</span>
+              <strong style={{ color: 'var(--primary)' }}>
+                {weekdaySummary.find((item) => Number(item.day_of_week) === Number(selectedWeekday))?.last_class_end || 'No timetable class saved'}
+              </strong>
+            </div>
+            <button type="button" className="glow-button" onClick={handleEstimateReturnHome} disabled={estimating}>
+              {estimating ? 'Checking route…' : 'Estimate return-home traffic'}
+            </button>
+          </div>
+
+          {planningEstimate && (() => {
+            const day = weekdaySummary.find((item) => Number(item.day_of_week) === Number(selectedWeekday)) || {};
+            const avg = day.average_actual_min;
+            const diff = avg == null ? null : Number(planningEstimate.expected_duration_min) - Number(avg);
+            return (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.8rem' }}>
+                <div className="glass-panel card">
+                  <span className="label-sm">PLANNED DEPARTURE</span>
+                  <strong style={{ display: 'block', marginTop: '0.45rem', color: 'var(--primary)' }}>
+                    {planningEstimate.planned_departure.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                  </strong>
+                  <span className="text-xs text-on-surface-variant">Last class + {returnBuffer} minutes</span>
+                </div>
+                <div className="glass-panel card">
+                  <span className="label-sm">ESTIMATED TRIP HOME</span>
+                  <strong style={{ display: 'block', marginTop: '0.45rem', color: 'var(--secondary-fixed)', fontSize: '1.4rem' }}>
+                    {Math.round(planningEstimate.expected_duration_min)} min
+                  </strong>
+                  <span className="text-xs text-on-surface-variant">{planningEstimate.traffic_aware ? 'Traffic-aware estimate' : 'Free-flow route estimate'}</span>
+                </div>
+                <div className="glass-panel card">
+                  <span className="label-sm">{WEEKDAYS[selectedWeekday]} LOGGED AVERAGE</span>
+                  <strong style={{ display: 'block', marginTop: '0.45rem', color: 'var(--primary)', fontSize: '1.4rem' }}>
+                    {avg == null ? 'No trips yet' : `${Math.round(avg)} min`}
+                  </strong>
+                  <span className="text-xs text-on-surface-variant">
+                    {avg == null ? 'Log return trips to establish this weekday’s average.' : `${day.trip_count} logged ${day.trip_count === 1 ? 'trip' : 'trips'} · estimate ${diff > 0 ? '+' : ''}${Math.round(diff)} min vs average`}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div style={{ overflowX: 'auto' }}>
+            <table className="data-table">
+              <thead><tr><th>Weekday</th><th>Last class</th><th>Logged trips</th><th>Average actual</th><th>Average expected</th><th>Typical difference</th></tr></thead>
+              <tbody>{WEEKDAYS.map((name, index) => {
+                const item = weekdaySummary.find((row) => Number(row.day_of_week) === index) || {};
+                const variance = item.average_actual_min == null || item.average_expected_min == null
+                  ? null : Number(item.average_actual_min) - Number(item.average_expected_min);
+                return <tr key={name}>
+                  <td><button type="button" className="secondary-button" onClick={() => { setSelectedWeekday(index); setPlanningEstimate(null); }}>{name}</button></td>
+                  <td>{item.last_class_end || '—'}</td>
+                  <td>{item.trip_count || 0}</td>
+                  <td>{item.average_actual_min == null ? '—' : `${Math.round(item.average_actual_min)} min`}</td>
+                  <td>{item.average_expected_min == null ? '—' : `${Math.round(item.average_expected_min)} min`}</td>
+                  <td>{variance == null ? '—' : `${variance > 0 ? '+' : ''}${Math.round(variance)} min`}</td>
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>
+          <p className="text-xs text-on-surface-variant">
+            Traffic-aware departure-time estimates require <code>TOMTOM_API_KEY</code>. Without it, the route provider returns a free-flow OSRM estimate. Weekday averages use your confirmed College → Home records; no trips are fabricated.
+          </p>
+        </section>
+
         {/* Route Estimation + Manual Commute Entry */}
         <div className="grid-12">
           <section className="glass-panel card col-5" style={{ display: 'grid', gap: '1rem', alignContent: 'start' }}>
@@ -653,6 +833,9 @@ export default function CommutePage() {
             <div>
               <p className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>MANUAL TRIP LOG</p>
               <h2 style={{ fontSize: '1.35rem', marginTop: '0.15rem' }}>Log a commute trip</h2>
+              <p className="text-xs text-on-surface-variant" style={{ marginTop: '.4rem' }}>
+                Expected time is a route estimate; actual time is the observed trip duration. OSRM cannot observe a trip or its traffic. Enter actual time manually until an opted-in Android automation sends a derived trip event; this form is the current fallback/available method.
+              </p>
             </div>
 
             <form onSubmit={handleAddRecord} style={{ display: 'grid', gap: '1rem' }}>

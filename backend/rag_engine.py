@@ -6,7 +6,14 @@ import re
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
-import fitz
+try:
+    import fitz
+    _FITZ_IMPORT_ERROR = None
+except (ImportError, OSError) as exc:
+    # PyMuPDF ships native binaries that can be blocked by Windows Application
+    # Control. Keep the API importable so non-PDF parts of the app still run.
+    fitz = None
+    _FITZ_IMPORT_ERROR = str(exc)
 from google import genai
 from google.genai import types
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -15,6 +22,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 _VECTOR_LOCK = threading.RLock()
 _CHROMA_COLLECTION = None
 MAX_PDF_PAGES = 50
+_PDF_READ_ERRORS = (OSError, RuntimeError) + ((fitz.FileDataError,) if fitz else ())
 
 
 class GeminiConfigurationError(RuntimeError):
@@ -66,10 +74,15 @@ def _generate_json(prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
 def extract_text_from_pdf(pdf_path: str, max_pages: int = 50) -> str:
     if not os.path.exists(pdf_path):
         return ""
+    if fitz is None:
+        raise GeminiGenerationError(
+            "PDF reading is unavailable because Windows blocked PyMuPDF's native component. "
+            "Ask your administrator to allow the installed PyMuPDF package, then restart CogniSync."
+        )
     try:
         with fitz.open(pdf_path) as doc:
             return "\n".join(page.get_text("text") for page in doc[:max_pages])
-    except (fitz.FileDataError, OSError, RuntimeError):
+    except _PDF_READ_ERRORS:
         return ""
 
 
@@ -77,13 +90,18 @@ def extract_pdf_chunks(pdf_path: str, max_pages: int = MAX_PDF_PAGES) -> List[Di
     """Extract and chunk a PDF while retaining page references for retrieval."""
     if not os.path.exists(pdf_path):
         return []
+    if fitz is None:
+        raise GeminiGenerationError(
+            "PDF reading is unavailable because Windows blocked PyMuPDF's native component. "
+            "Ask your administrator to allow the installed PyMuPDF package, then restart CogniSync."
+        )
     chunks: List[Dict[str, Any]] = []
     try:
         with fitz.open(pdf_path) as doc:
             for page_number, page in enumerate(doc[:max_pages], start=1):
                 for piece in chunk_text(page.get_text("text")):
                     chunks.append({"text": piece, "page_number": page_number, "chunk_index": len(chunks)})
-    except (fitz.FileDataError, OSError, RuntimeError):
+    except _PDF_READ_ERRORS:
         return []
     return chunks
 
@@ -304,32 +322,50 @@ def summarize_text(text: str, topic: str = "", retrieved_passages: List[Dict[str
 
 
 def generate_quiz_questions(topic: str, pdf_text: str = "", quantity: int = 5, difficulty: str = "medium",
-                            retrieved_passages: List[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+                            retrieved_passages: List[Dict[str, Any]] = None,
+                            subject: str = "", description: str = "") -> List[Dict[str, Any]]:
     query = "key concepts definitions and important facts" if topic.strip().lower() in {"all", "all topics", "everything"} else topic
-    passages = retrieved_passages if retrieved_passages is not None else retrieve_chunks(pdf_text, query, limit=max(8, min(18, quantity * 2)))
-    if not passages:
-        return []
-    context = "\n\n".join(f"[{i}; page {p.get('page_number', 'n/a')}] {p['text']}" for i, p in enumerate(passages))
-    prompt = (
-        "Create multiple-choice questions for a student's uploaded course material. Use ONLY the context below. "
-        "Do not invent facts. Each item must have four distinct options, exactly one correct answer, a brief explanation, "
-        "and source_index pointing to the passage that supports the answer. Avoid questions whose answer is not explicit. "
-        f"Topic focus: {topic}. Difficulty: {difficulty}. Number of questions: {quantity}.\n\nPASSAGES:\n{context}"
+    passages = retrieved_passages if retrieved_passages is not None else (
+        retrieve_chunks(pdf_text, query, limit=max(8, min(18, quantity * 2))) if pdf_text else []
     )
+    if passages:
+        context = "\n\n".join(f"[{i}; page {p.get('page_number', 'n/a')}] {p['text']}" for i, p in enumerate(passages))
+        prompt = (
+            "Create multiple-choice questions for a student's uploaded course material. Use ONLY the context below. "
+            "Do not invent facts. Each item must have four distinct options, exactly one correct answer, a brief explanation, "
+            "and source_index pointing to the passage that supports the answer. Avoid questions whose answer is not explicit. "
+            f"Topic focus: {topic}. Difficulty: {difficulty}. Number of questions: {quantity}.\n\nPASSAGES:\n{context}"
+        )
+    else:
+        desc_line = f" Additional description/focus: {description}." if description else ""
+        subj_line = f" Subject: {subject}." if subject else ""
+        prompt = (
+            "Create multiple-choice questions for a student studying this topic. "
+            "Each item must have four distinct options, exactly one correct answer, a brief explanation, "
+            "and source_index set to 0. "
+            f"{subj_line} Topic focus: {topic}.{desc_line} Difficulty: {difficulty}. Number of questions: {quantity}."
+        )
     result = _generate_json(prompt, QUIZ_SCHEMA)
     questions = []
     for item in result.get("questions", [])[:quantity]:
         options = [str(x).strip() for x in item.get("options", [])]
         answer = str(item.get("answer", "")).strip()
-        try:
-            source_index = int(item.get("source_index", -1))
-        except (TypeError, ValueError):
+        if len(options) != 4 or len(set(options)) != 4 or answer not in options:
             continue
-        if (len(options) != 4 or len(set(options)) != 4 or answer not in options
-                or not 0 <= source_index < len(passages)):
-            continue
+        if passages:
+            try:
+                source_index = int(item.get("source_index", -1))
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= source_index < len(passages):
+                continue
+            source_text = passages[source_index]["text"]
+            source_page = passages[source_index].get("page_number")
+        else:
+            source_text = ""
+            source_page = None
         questions.append({"question": str(item.get("question", "")).strip(), "options": options,
                           "answer": answer, "explanation": str(item.get("explanation", "")).strip(),
-                          "source": passages[source_index]["text"],
-                          "source_page": passages[source_index].get("page_number")})
+                          "source": source_text,
+                          "source_page": source_page})
     return questions

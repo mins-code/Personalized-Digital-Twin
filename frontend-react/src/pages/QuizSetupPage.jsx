@@ -13,12 +13,14 @@ export default function QuizSetupPage() {
   const linkedSession = location.state?.studySession || null;
   const linkedSessionId = location.state?.studySessionId || null;
   const [topic, setTopic] = useState(linkedSession?.topic || '');
+  const [description, setDescription] = useState('');
   const [subject, setSubject] = useState(linkedSession?.subject || location.state?.subject || '');
   const [difficulty, setDifficulty] = useState('medium');
   const [quantity, setQuantity] = useState(5);
   const [scheduleDelayed, setScheduleDelayed] = useState(false);
   const [documents, setDocuments] = useState([]);
   const [selected, setSelected] = useState([]);
+  const [openFolders, setOpenFolders] = useState({});
   const [summaryResult, setSummaryResult] = useState(null);
   const [summaryTitle, setSummaryTitle] = useState('');
   const [saveSuccess, setSaveSuccess] = useState('');
@@ -54,7 +56,22 @@ export default function QuizSetupPage() {
     }).catch(() => { setPendingPredictions([]); setScorePredictionId(''); });
   }, [subject, location.state]);
   const subjectDocuments = useMemo(() => documents.filter(file => file.subject === subject), [documents, subject]);
-  useEffect(() => setSelected(subjectDocuments.map(file => file.filename)), [subjectDocuments]);
+  const groupedFolders = useMemo(() => {
+    const groups = {};
+    documents.forEach(file => {
+      const folder = file.subject || 'Unclassified';
+      if (!groups[folder]) groups[folder] = [];
+      groups[folder].push(file);
+    });
+    return Object.entries(groups);
+  }, [documents]);
+  useEffect(() => {
+    setSelected(subjectDocuments.map(file => file.filename));
+    if (subject) {
+      setOpenFolders(prev => ({ ...prev, [subject]: true }));
+    }
+  }, [subjectDocuments, subject]);
+  const toggleFolder = folder => setOpenFolders(current => ({ ...current, [folder]: !current[folder] }));
   const toggleFile = filename => setSelected(current =>
     current.includes(filename) ? current.filter(file => file !== filename) : [...current, filename]
   );
@@ -105,17 +122,16 @@ export default function QuizSetupPage() {
     }
   };
   const handleGenerateQuiz = async () => {
-    if (!subject) { setError('Upload a PDF first so Gemini can classify its subject.'); return; }
+    if (!subject.trim()) { setError('Enter or select a subject.'); return; }
     if (!topic.trim()) { setError('Enter a topic focus.'); return; }
-    if (!selected.length) { setError('Select at least one PDF for this subject.'); return; }
     setError(''); setLoading(true);
     try {
-      const response = await generateQuiz(topic, subject, selected, quantity, difficulty);
-      const studySession = linkedSession ? { ...linkedSession, subject, topic } : null;
+      const response = await generateQuiz(topic, subject.trim(), selected, quantity, difficulty, description.trim());
+      const studySession = linkedSession ? { ...linkedSession, subject: subject.trim(), topic } : null;
       navigate('/quiz', { state: {
         questions: response.data.questions,
         topic,
-        subject,
+        subject: subject.trim(),
         difficulty,
         selectedFiles: selected,
         studySession,
@@ -133,14 +149,21 @@ export default function QuizSetupPage() {
         <header style={{ marginBottom: '1.5rem' }}>
           <p className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>GEMINI STUDY WORKSPACE</p>
           <h1 className="newsreader" style={{ fontSize: '2.3rem', marginTop: '.4rem' }}>Study tools</h1>
-          <p style={{ color: 'var(--on-surface-variant)', marginTop: '.5rem' }}>Gemini uses retrieved passages from your PDFs. Choose one subject at a time.</p>
+          <p style={{ color: 'var(--on-surface-variant)', marginTop: '.5rem' }}>Choose a subject and topic to generate a quiz, or optionally select uploaded PDFs for grounded questions and summaries.</p>
         </header>
         <section className="glass-panel" style={{ borderRadius: 'var(--radius-2xl)', padding: '2rem', display: 'grid', gap: '1.25rem' }}>
-          <div><label className="label-sm">Subject folder</label>
-            <select className="ghost-select" value={subject} onChange={event => setSubject(event.target.value)} disabled={Boolean(linkedSession || linkedSessionId)}>
-              {!subject && <option value="">Upload a study PDF to get started</option>}
-              {[...new Set(documents.map(file => file.subject).filter(Boolean))].map(value => <option key={value} value={value}>{value}</option>)}
-            </select>
+          <div><label className="label-sm">Subject</label>
+            <input
+              className="ghost-input"
+              list="subject-options"
+              value={subject}
+              onChange={event => setSubject(event.target.value)}
+              placeholder="Select or type a subject (e.g. Operating Systems)"
+              disabled={Boolean(linkedSession || linkedSessionId)}
+            />
+            <datalist id="subject-options">
+              {[...new Set(documents.map(file => file.subject).filter(Boolean))].map(value => <option key={value} value={value} />)}
+            </datalist>
           </div>
           {pendingPredictions.length > 0 && <div style={{ padding: '.9rem 1rem', border: '1px solid rgba(180,145,90,.35)', borderRadius: 10, background: 'rgba(180,145,90,.07)' }}>
             <label className="label-sm" htmlFor="score-forecast-select">Compare this quiz with a saved score forecast</label>
@@ -156,10 +179,55 @@ export default function QuizSetupPage() {
           <div><label className="label-sm">Topic focus</label>
             <input className="ghost-input" value={topic} onChange={event => setTopic(event.target.value)} placeholder="e.g. virtual memory, cell division" />
           </div>
-          <div><label className="label-sm" style={{ display: 'block', marginBottom: '.6rem' }}>Course PDFs</label>
-            {subjectDocuments.length ? subjectDocuments.map(file => <label key={file.filename} style={{ display: 'flex', gap: '.65rem', alignItems: 'center', padding: '.5rem 0', color: 'var(--on-surface-variant)' }}>
-              <input type="checkbox" checked={selected.includes(file.filename)} onChange={() => toggleFile(file.filename)} />{file.display_name}
-            </label>) : <p style={{ color: 'var(--text-muted)' }}>No PDFs in this subject folder yet. Upload one from Dashboard.</p>}
+          <div><label className="label-sm">Description (optional)</label>
+            <textarea
+              className="ghost-input"
+              rows={2}
+              value={description}
+              onChange={event => setDescription(event.target.value)}
+              placeholder="Optional: add a brief description or specific subtopics to guide the LLM"
+              style={{ resize: 'vertical' }}
+            />
+          </div>
+          <div>
+            <label className="label-sm" style={{ display: 'block', marginBottom: '.25rem' }}>Course PDFs (optional)</label>
+            <small style={{ display: 'block', color: 'var(--text-muted)', marginBottom: '.65rem' }}>
+              Only relevant retrieved chunks from checked PDFs are sent to the LLM—not the entire document.
+            </small>
+            {groupedFolders.length ? (
+              <div style={{ display: 'grid', gap: '.5rem' }}>
+                {groupedFolders.map(([folderName, files]) => {
+                  const isOpen = Boolean(openFolders[folderName]);
+                  const checkedCount = files.filter(f => selected.includes(f.filename)).length;
+                  return (
+                    <div key={folderName} style={{ border: '1px solid rgba(215,195,176,0.18)', borderRadius: 10, padding: '.55rem .85rem', background: 'rgba(17,20,14,0.35)' }}>
+                      <button
+                        type="button"
+                        onClick={() => toggleFolder(folderName)}
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', background: 'none', border: 'none', color: 'var(--on-surface)', cursor: 'pointer', padding: '.2rem 0', fontSize: '.9rem', fontWeight: 500 }}
+                      >
+                        <span>{isOpen ? '▾' : '▸'} 📁 {folderName}</span>
+                        <span style={{ fontSize: '.78rem', color: 'var(--text-muted)' }}>
+                          {checkedCount}/{files.length} selected
+                        </span>
+                      </button>
+                      {isOpen && (
+                        <div style={{ paddingLeft: '1.25rem', marginTop: '.35rem', display: 'grid', gap: '.25rem' }}>
+                          {files.map(file => (
+                            <label key={file.filename} style={{ display: 'flex', gap: '.65rem', alignItems: 'center', padding: '.3rem 0', color: 'var(--on-surface-variant)', cursor: 'pointer' }}>
+                              <input type="checkbox" checked={selected.includes(file.filename)} onChange={() => toggleFile(file.filename)} />
+                              <span>{file.display_name}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p style={{ color: 'var(--text-muted)' }}>No PDFs uploaded yet. You can still generate a quiz from your subject, topic, and description.</p>
+            )}
           </div>
           <div style={{ display: 'flex', gap: '.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <button type="button" className="secondary-button" onClick={handleSummary} disabled={summarizing || !selected.length}>{summarizing ? 'Asking Gemini for summary…' : 'Generate summary'}</button>
@@ -275,7 +343,7 @@ export default function QuizSetupPage() {
           </label>
 
           {error && <p className="msg-error">{error}</p>}
-          <button type="button" className="glow-button" onClick={handleGenerateQuiz} disabled={loading || !subjectDocuments.length}>{loading ? 'Generating with Gemini…' : 'Generate topic quiz'}</button>
+          <button type="button" className="glow-button" onClick={handleGenerateQuiz} disabled={loading}>{loading ? 'Generating with Gemini…' : 'Generate topic quiz'}</button>
         </section>
       </main>
     </div>
