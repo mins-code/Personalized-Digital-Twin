@@ -6,6 +6,7 @@ import {
   updateAcademicSchedule, uploadSchedulePDF,
 } from '../api';
 import NoiseOverlay from '../components/NoiseOverlay';
+import PendingTasksPanel from '../components/PendingTasksPanel';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const EVENT_TYPES = [
@@ -331,6 +332,9 @@ export default function TimetablePage() {
         </form>
         <p style={{ color: 'var(--text-muted)', fontSize: '.75rem', marginBottom: 0 }}>Only confirmed schedules and manually saved events affect workload, free study windows, and the overall retention scenario index. Timetable load describes scheduled demand; it does not claim to measure fatigue or a person’s energy directly.</p>
       </section>
+      <div style={{ marginTop: '1.25rem' }}>
+        <PendingTasksPanel />
+      </div>
       <div style={{ marginTop: '1rem' }}><Link to="/dashboard" className="secondary-button">Back to Dashboard</Link></div>
     </main>
   </div>;

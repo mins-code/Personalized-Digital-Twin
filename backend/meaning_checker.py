@@ -141,6 +141,11 @@ _COMMON_GENERAL_WORDS: Set[str] = {
     "gets", "get", "puts", "put", "sets", "set", "acts", "act", "works", "work",
     "always", "never", "often", "rarely", "seldom", "mostly", "mainly", "purely",
     "solely", "merely", "strictly", "completely", "totally", "entirely", "fully",
+    "decrease", "decreases", "decreased", "decreasing", "disease", "diseases",
+    "database", "databases", "purchase", "paraphrase", "rephrase", "phrase", "phrases",
+    "please", "erase", "showcase", "released", "releasing", "increasing", "inside", "outside",
+    "decide", "decides", "provide", "divide", "divides", "beside", "besides", "reside",
+    "slide", "guide", "pride", "stride", "wide", "side", "sides",
 }
 
 _COMMON_ACRONYMS: Set[str] = {"US", "UK", "EU", "UN", "AM", "PM", "OK", "ID", "VS", "NO", "EG", "IE", "TV"}
@@ -242,12 +247,17 @@ _UNIT_ALIASES: Dict[str, str] = {
     "cal": "cal",
     "j": "j",
     "kj": "kj",
+    "kj/mol": "kj/mol",
+    "kcal/mol": "kcal/mol",
+    "ev": "ev",
     "w": "w",
     "kw": "kw",
     "v": "v",
     "mv": "mv",
     "a": "a",
     "ma": "ma",
+    "m/s^2": "m/s^2",
+    "m/s²": "m/s^2",
     "m/s": "m/s",
     "km/h": "km/h",
     "mph": "mph",
@@ -255,7 +265,17 @@ _UNIT_ALIASES: Dict[str, str] = {
     "kpa": "kpa",
     "atm": "atm",
     "ph": "ph",
+    "bit": "bit",
+    "bits": "bit",
+    "byte": "byte",
+    "bytes": "byte",
+    "nm": "nm",
+    "um": "um",
+    "µm": "um",
 }
+
+# Single-letter SI symbols that can collide with ordinary lowercase English words (e.g. "1 a day").
+_CASE_SENSITIVE_SINGLE_UNITS: Set[str] = {"a"}
 
 _UNIT_PATTERN_STR = "|".join(
     sorted((re.escape(u) for u in _UNIT_ALIASES.keys()), key=len, reverse=True)
@@ -282,14 +302,25 @@ _ANTONYM_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("increasing", "decreasing"),
     ("increases", "reduces"),
     ("increase", "reduce"),
+    ("raises", "lowers"),
+    ("raise", "lower"),
+    ("raised", "lowered"),
+    ("raising", "lowering"),
+    ("rises", "falls"),
+    ("rise", "fall"),
     ("higher", "lower"),
+    ("highest", "lowest"),
     ("high", "low"),
     ("more", "less"),
     ("greater", "less"),
     ("greater", "smaller"),
     ("larger", "smaller"),
+    ("largest", "smallest"),
+    ("longest", "shortest"),
     ("above", "below"),
     ("before", "after"),
+    ("earliest", "latest"),
+    ("ascending", "descending"),
     ("inside", "outside"),
     ("internal", "external"),
     ("always", "never"),
@@ -298,6 +329,7 @@ _ANTONYM_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("reversible", "irreversible"),
     ("active", "inactive"),
     ("soluble", "insoluble"),
+    ("mutable", "immutable"),
     ("direct", "indirect"),
     ("directly", "inversely"),
     ("dependent", "independent"),
@@ -305,14 +337,22 @@ _ANTONYM_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("cause", "prevent"),
     ("allows", "blocks"),
     ("allow", "block"),
+    ("promoting", "blocking"),
+    ("promotes", "blocks"),
+    ("promote", "block"),
     ("promotes", "inhibits"),
     ("promote", "inhibit"),
     ("activates", "inhibits"),
     ("activate", "inhibit"),
+    ("stimulates", "inhibits"),
+    ("stimulate", "inhibit"),
     ("gains", "loses"),
     ("gain", "lose"),
     ("absorbs", "releases"),
     ("absorb", "release"),
+    ("attraction", "repulsion"),
+    ("attracts", "repels"),
+    ("attract", "repel"),
     ("positive", "negative"),
     ("true", "false"),
     ("valid", "invalid"),
@@ -326,6 +366,33 @@ _ANTONYM_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("maximum", "minimum"),
     ("faster", "slower"),
     ("fast", "slow"),
+    ("fifo", "lifo"),
+    ("synchronous", "asynchronous"),
+    ("volatile", "nonvolatile"),
+    ("acidic", "basic"),
+    ("acidic", "alkaline"),
+    ("covalent", "ionic"),
+    ("oxidation", "reduction"),
+    ("oxidized", "reduced"),
+    ("prokaryotic", "eukaryotic"),
+    ("prokaryotes", "eukaryotes"),
+    ("mitosis", "meiosis"),
+    ("dominant", "recessive"),
+    ("arteries", "veins"),
+    ("artery", "vein"),
+    ("converging", "diverging"),
+    ("converges", "diverges"),
+    ("constructive", "destructive"),
+    ("kinetic", "potential"),
+    ("elastic", "inelastic"),
+    ("conductor", "insulator"),
+    ("conductors", "insulators"),
+    ("inflation", "deflation"),
+    ("surplus", "deficit"),
+    ("directed", "undirected"),
+    ("cyclic", "acyclic"),
+    ("lossless", "lossy"),
+    ("symmetric", "asymmetric"),
 )
 
 _STRONG_CONDITION_RE = re.compile(
@@ -351,11 +418,13 @@ _BIG_O_RE = re.compile(r"\bO\([^)]{1,30}\)")
 _CHEMICAL_OR_MIXED_RE = re.compile(r"\b(?:[A-Z][a-z]?\d+(?:[A-Z][a-z]?\d*)*|[a-z][A-Z][A-Za-z0-9]*)\b")
 _ACRONYM_RE = re.compile(r"\b[A-Z]{2,8}(?:-\d+)?\b")
 _TECH_SUFFIX_RE = re.compile(
-    r"^[a-z]{4,}(?:osis|itis|ase|lysis|sphere|plasm|some|cyte|blast|troph|phile|phobe|"
-    r"logy|metry|graphy|pathy|ide|ium|oid|morph|therm|volt|watt|tron|gen|emia|uria|"
-    r"somes|cytes|ases|ides|isms|ization|isation|ectomy|scopy)$",
+    r"^[a-z]{4,}(?:osis|itis|ase|lysis|sphere|plasm|plast|plasts|chondria|some|somes|"
+    r"cyte|cytes|blast|troph|phile|phobe|phage|zyme|zymes|stasis|kinesis|merase|"
+    r"logy|metry|graphy|pathy|ide|ides|ium|oid|morph|therm|volt|watt|tron|gen|"
+    r"emia|uria|ases|isms|ization|isation|ectomy|scopy)$",
     flags=re.IGNORECASE,
 )
+_POSSESSIVE_PROPER_RE = re.compile(r"\b([A-Z][a-z]{2,})(?:'s|’s)\b")
 
 
 def _clean_text(text: str) -> str:
@@ -530,8 +599,11 @@ def _extract_quantities(text: str) -> List[Tuple[float, str, str]]:
     """Return list of (numeric_value, canonical_unit, raw_display)."""
     results: List[Tuple[float, str, str]] = []
     for match in _QUANTITY_RE.finditer(text):
+        raw_unit_token = match.group(2)
+        unit_raw = raw_unit_token.lower()
+        if unit_raw in _CASE_SENSITIVE_SINGLE_UNITS and raw_unit_token != raw_unit_token.upper():
+            continue
         val = _parse_number(match.group(1))
-        unit_raw = match.group(2).lower()
         unit = _UNIT_ALIASES.get(unit_raw, unit_raw)
         if val is not None:
             results.append((val, unit, match.group(0).strip()))
@@ -648,6 +720,16 @@ def _check_numbers_units_dates(claim: str, evidence_text: str, full_source_text:
     return flags
 
 
+def _negation_modifies_term(text: str, term: str) -> bool:
+    """Return True if a negation cue immediately precedes `term` (within 2 intervening words)."""
+    pattern = re.compile(
+        rf"\b(?:not|never|no|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't)\b"
+        rf"(?:\s+[a-z]+){{0,2}}\s+\b{re.escape(term)}\b",
+        flags=re.IGNORECASE,
+    )
+    return bool(pattern.search(text))
+
+
 def _check_negation_flip(claim: str, evidence_text: str, overlap_ratio: float) -> List[Dict[str, str]]:
     flags: List[Dict[str, str]] = []
     if not evidence_text or overlap_ratio < 0.12:
@@ -668,9 +750,18 @@ def _check_negation_flip(claim: str, evidence_text: str, overlap_ratio: float) -
         elif b in claim_words and a in ev_words and b not in ev_words and a not in claim_words:
             flipped_antonyms.append((b, a))
 
-    # If polarity flipped AND an antonym also flipped (e.g. "does not decrease" vs "increases"),
-    # the double flip can preserve meaning — avoid false contradiction.
-    if claim_neg_parity != ev_neg_parity and not flipped_antonyms:
+    # Only treat (negation flip + antonym flip) as a meaning-preserving double negation
+    # when the negation actually modifies the flipped antonym locally (e.g. "does not decrease"
+    # vs "increases"), rather than reinforcing separate clauses ("immutable ... cannot" vs "mutable ... can").
+    cancelling_double_flip = False
+    if claim_neg_parity != ev_neg_parity and flipped_antonyms:
+        c_term, s_term = flipped_antonyms[0]
+        if (claim_neg_parity == 1 and _negation_modifies_term(claim, c_term)) or (
+            ev_neg_parity == 1 and _negation_modifies_term(evidence_text, s_term)
+        ):
+            cancelling_double_flip = True
+
+    if claim_neg_parity != ev_neg_parity and not cancelling_double_flip:
         if claim_neg_parity == 1:
             cue = claim_negs[0]
             msg = f"Negation flip: claim introduces negation ('{cue}') that reverses the positive source statement."
@@ -678,7 +769,7 @@ def _check_negation_flip(claim: str, evidence_text: str, overlap_ratio: float) -
             cue = ev_negs[0]
             msg = f"Negation flip: claim omits source negation ('{cue}'), reversing its polarity."
         flags.append({"type": "negation", "severity": "contradiction", "message": msg})
-    elif flipped_antonyms and claim_neg_parity == ev_neg_parity:
+    elif flipped_antonyms and not cancelling_double_flip:
         c_term, s_term = flipped_antonyms[0]
         flags.append({
             "type": "negation",
@@ -704,7 +795,7 @@ def _check_condition_drop(claim: str, evidence_text: str, overlap_ratio: float) 
 
     if ev_conds and not claim_conds:
         dropped = ", ".join(sorted(set(ev_conds)))
-        if claim_universals and not ev_universals:
+        if claim_universals:
             univ = ", ".join(sorted(set(claim_universals)))
             flags.append({
                 "type": "condition",
@@ -750,7 +841,12 @@ def _extract_technical_candidates(text: str) -> Dict[str, Set[str]]:
     chem_mixed = set(_CHEMICAL_OR_MIXED_RE.findall(text))
 
     # Non-sentence-initial capitalized proper nouns (e.g., Dijkstra, Krebs, Bayes)
+    # plus sentence-initial possessive named laws/algorithms (e.g., Kruskal's, Pascal's).
     proper_nouns: Set[str] = set()
+    for match in _POSSESSIVE_PROPER_RE.finditer(text):
+        word = match.group(1)
+        if word.lower() not in _COMMON_GENERAL_WORDS and word.lower() not in _STOPWORDS:
+            proper_nouns.add(word)
     tokens_with_pos = list(re.finditer(r"\b([A-Z][a-z]{3,})\b", text))
     for idx, match in enumerate(tokens_with_pos):
         word = match.group(1)
@@ -852,8 +948,11 @@ def _check_technical_term_drift(
 def _load_nli_model() -> Optional[Dict[str, Any]]:
     """Lazy-load a local/cached pretrained NLI model without hanging offline."""
     global _NLI_LOADED, _NLI_PIPELINE, _NLI_ERROR
-    if os.environ.get("MEANING_NLI_DISABLED", "").strip().lower() in {"1", "true", "yes"}:
-        _NLI_ERROR = "Disabled via MEANING_NLI_DISABLED"
+    if (
+        os.environ.get("MEANING_NLI_DISABLED", "").strip().lower() in {"1", "true", "yes"}
+        or os.environ.get("MEANING_CHECKER_DISABLE_NLI", "").strip().lower() in {"1", "true", "yes"}
+    ):
+        _NLI_ERROR = "Disabled via environment variable"
         return None
     if _NLI_LOADED:
         return _NLI_PIPELINE
@@ -951,13 +1050,17 @@ def check_meaning_preservation(
     full_source_text = " ".join(s["text"] for s in source_sentences)
 
     nli = _load_nli_model() if use_nli else None
-    engine_used = f"nli:{nli['model_name']}+rules" if nli else "tfidf_rules_fallback"
+    nli_model_name = nli["model_name"] if nli else None
+    nli_status = "loaded" if nli else ("disabled" if not use_nli else (_NLI_ERROR or "unavailable"))
+    engine_used = f"nli:{nli_model_name}+rules" if nli else "tfidf_rules_fallback"
 
     if not claims:
         return {
             "advisory_notice": ADVISORY_NOTICE,
             "engine_used": engine_used,
             "nli_available": nli is not None,
+            "nli_model_name": nli_model_name,
+            "nli_status": nli_status,
             "overall_status": "no_claims",
             "summary_counts": {
                 "supported": 0,
@@ -1070,6 +1173,8 @@ def check_meaning_preservation(
         "advisory_notice": ADVISORY_NOTICE,
         "engine_used": engine_used,
         "nli_available": nli is not None,
+        "nli_model_name": nli_model_name,
+        "nli_status": nli_status,
         "overall_status": overall_status,
         "summary_counts": {
             "supported": counts["supported"],

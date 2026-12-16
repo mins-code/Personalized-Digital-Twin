@@ -22,6 +22,7 @@ import { Line } from 'react-chartjs-2';
 import NoiseOverlay from '../components/NoiseOverlay';
 import LoadingSpinner from '../components/LoadingSpinner';
 import DelayedQuizPanel from '../components/DelayedQuizPanel';
+import PendingTasksPanel from '../components/PendingTasksPanel';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler);
 
@@ -216,6 +217,11 @@ export default function DashboardPage() {
   } = meta || {};
 
   const availableSubjects = Object.keys(subjectFolders).filter(name => name && name !== 'Subject pending' && name !== 'Unclassified');
+  const topWindow = recommended_windows?.[0] || null;
+  const isModelRanked = topWindow?.ranking_mode === 'model_ranked';
+  const rankedSubject = topWindow?.ranked_subject || null;
+  const pendingTaskCount = workload_metrics?.confirmed_pending_task_count ?? 0;
+  const pendingEffortHours = workload_metrics?.estimated_pending_effort_hours;
 
   const modelsObj = modelStatus?.models || modelStatus || {};
   const scoreModelInfo = modelsObj.next_quiz_score || modelsObj.score || null;
@@ -327,9 +333,15 @@ export default function DashboardPage() {
                 <p style={{ margin: '0.25rem 0 0', fontWeight: 600, color: 'var(--text-primary)', fontSize: '1rem' }}>
                   {workload_metrics?.load_level || 'No schedule data'} ({workload_metrics?.workload_score ?? 0} / 100)
                 </p>
-                <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'block' }}>
                   {workload_metrics?.class_hours_day ?? 0}h Classes · {workload_metrics?.scheduled_free_hours_day ?? 0}h {workload_metrics?.commute_included_in_free_hours ? 'Free after commute' : 'Free before commute'}
                 </span>
+                {pendingTaskCount > 0 && (
+                  <span style={{ fontSize: '0.7rem', color: 'var(--secondary-fixed)', display: 'block', marginTop: '0.25rem' }}>
+                    {pendingTaskCount} pending task{pendingTaskCount === 1 ? '' : 's'}
+                    {pendingEffortHours != null ? ` · ${pendingEffortHours}h est. effort` : ''}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -359,15 +371,27 @@ export default function DashboardPage() {
           {/* ── 2. Candidate Free Windows ── */}
           <div className="col-4 glass-panel card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
                 <span className="material-symbols-outlined" style={{ color: 'var(--tertiary)', fontSize: '1.5rem' }}>schedule</span>
-                <span className="label-sm">Free Windows</span>
+                <span style={{
+                  fontSize: '0.68rem', fontWeight: 600, letterSpacing: '0.04em',
+                  padding: '0.2rem 0.55rem', borderRadius: 999,
+                  background: isModelRanked ? 'rgba(191,205,143,0.16)' : 'rgba(255,255,255,0.06)',
+                  border: isModelRanked ? '1px solid rgba(219,233,169,0.34)' : '1px solid rgba(255,255,255,0.14)',
+                  color: isModelRanked ? 'var(--secondary-fixed)' : 'var(--on-surface-variant)',
+                }}>
+                  {isModelRanked
+                    ? `Model-ranked${rankedSubject ? ` · ${rankedSubject}` : ''}`
+                    : 'Availability fallback'}
+                </span>
               </div>
               <h3 style={{ fontFamily: 'Newsreader, serif', fontSize: '1.35rem', color: 'var(--primary)', marginTop: '0.5rem' }}>
-                Free Study Windows
+                {isModelRanked ? 'Ranked Study Windows' : 'Free Study Windows'}
               </h3>
               <p style={{ color: 'var(--on-surface-variant)', fontSize: '0.8rem', marginTop: '0.25rem' }}>
-                Listed in time order around confirmed academic events and, on class days, your saved commute.
+                {isModelRanked
+                  ? `Ordered by personalized ${rankedSubject || 'subject'} score estimates (non-causal model pattern) around confirmed classes and saved commute.`
+                  : 'Listed in time order around confirmed academic events and, on class days, your saved commute. Complete 10+ linked quizzes in a subject to enable model ranking.'}
               </p>
               <div role="group" aria-label="Planning range" style={{ display: 'flex', gap: '0.4rem', marginTop: '0.6rem', flexWrap: 'wrap' }}>
                 {[['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'Next 7 days']].map(([key, label]) => (
@@ -383,37 +407,64 @@ export default function DashboardPage() {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '1rem' }}>
               {recommended_windows && recommended_windows.length > 0 ? (
-                recommended_windows.map((w, idx) => (
-                  <div key={idx} style={{
-                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                    padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderRadius: 6,
-                    borderLeft: idx === 0 ? '3px solid var(--accent)' : '3px solid rgba(255,255,255,0.1)'
-                  }}>
-                    <div>
-                      <span style={{ fontWeight: 600, fontSize: '0.88rem' }}>
-                        {planView === 'week' && w.date ? `${new Date(`${w.date}T00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} · ` : ''}
-                        {w.start_time} - {w.end_time}
-                      </span>
-                      <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)' }}>{w.reason}</span>
+                recommended_windows.map((w, idx) => {
+                  const windowRanked = w.ranking_mode === 'model_ranked' && w.predicted_score != null;
+                  return (
+                    <div key={idx} style={{
+                      display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.65rem',
+                      padding: '0.55rem 0.75rem', background: 'rgba(255,255,255,0.04)', borderRadius: 6,
+                      borderLeft: idx === 0 ? '3px solid var(--secondary-fixed)' : '3px solid rgba(255,255,255,0.1)',
+                    }}>
+                      <div style={{ minWidth: 0 }}>
+                        <span style={{ fontWeight: 600, fontSize: '0.88rem', display: 'block' }}>
+                          {planView === 'week' && w.date ? `${new Date(`${w.date}T00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} · ` : ''}
+                          {w.start_time} - {w.end_time}
+                        </span>
+                        <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{w.reason}</span>
+                      </div>
+                      <div style={{ flexShrink: 0, textAlign: 'right' }}>
+                        {windowRanked ? (
+                          <>
+                            <span style={{
+                              display: 'inline-block', fontSize: '0.74rem', fontWeight: 700,
+                              color: 'var(--secondary-fixed)',
+                              background: 'rgba(191,205,143,0.14)', border: '1px solid rgba(219,233,169,0.28)',
+                              padding: '0.15rem 0.48rem', borderRadius: 999,
+                            }}>
+                              {Math.round(w.predicted_score)}% est.
+                            </span>
+                            {w.prediction_interval && (
+                              <span style={{ display: 'block', fontSize: '0.64rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                                {Math.round(w.prediction_interval.low)}–{Math.round(w.prediction_interval.high)}%
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Open</span>
+                        )}
+                      </div>
                     </div>
-                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Open</span>
-                  </div>
-                ))
+                  );
+                })
               ) : (
                 <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>No candidate windows available.</p>
               )}
             </div>
 
             <div style={{ marginTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.75rem' }}>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block' }}>
                 {log_count || 0} study sessions recorded
+                {isModelRanked && topWindow?.ranking_note ? ` · ${topWindow.ranking_note}` : ''}
               </span>
             </div>
           </div>
 
-          {/* ── 2b. Delayed Retention Quizzes ── */}
+          {/* ── 2b. Delayed Retention Quizzes & Pending Tasks ── */}
           <div className="col-12">
             <DelayedQuizPanel compact subjects={availableSubjects} defaultSubject={availableSubjects[0] || ''} />
+          </div>
+          <div className="col-12">
+            <PendingTasksPanel compact onChanged={fetchDashboardData} />
           </div>
 
           {/* ── 3. Quiz score history ── */}
@@ -456,7 +507,7 @@ export default function DashboardPage() {
               <input type="file" ref={syllabusInputRef} style={{ display: 'none' }} accept=".pdf,application/pdf" multiple onChange={handleSyllabusInput} />
             </div>
             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-              Drop course PDFs here. CogniSync classifies each document, creates its subject folder, and saves its searchable chunks.
+              Drop text-based or scanned (OCR) course PDFs here. CogniSync extracts text, classifies each document, creates its subject folder, and saves its searchable chunks.
             </p>
 
             <div
