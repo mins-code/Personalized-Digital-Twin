@@ -541,6 +541,16 @@ def manage_academic_events():
         data = request.json or {}
         try:
             event = validate_academic_event(data)
+            if event['event_type'] == 'class':
+                # Older databases store manual rows with variant 'default', newer ones with NULL.
+                peers = [{**dict(row), 'schedule_variant': None} for row in conn.execute(
+                    "SELECT * FROM academic_events WHERE user_id = ? AND schedule_id IS NULL AND is_confirmed = 1 AND event_type = 'class'",
+                    (user['id'],)).fetchall()]
+                # Rows are numbered in list order, so issues on the last row are about the new event.
+                issues = [i for i in schedule_conflicts([*peers, event]) if i['row'] == len(peers)]
+                if issues:
+                    return jsonify({'error': issues[0]['message'] + ' Change the time or edit the existing period.',
+                                    'issues': issues}), 400
             cur = conn.execute('''
                 INSERT INTO academic_events
                     (user_id, title, subject, event_type, day_of_week, start_time, end_time, event_date, is_confirmed)
