@@ -1,6 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { addStudySession, getStudySessions, getDashboardMeta, listSyllabuses } from '../api';
+import {
+  addStudySession,
+  getStudySessions,
+  getDashboardMeta,
+  listSyllabuses,
+  getCandidateSessions,
+  confirmCandidateSession,
+  dismissCandidateSession,
+} from '../api';
 import NoiseOverlay from '../components/NoiseOverlay';
 
 export default function StudyLogPage() {
@@ -11,20 +19,33 @@ export default function StudyLogPage() {
   });
   const [meta, setMeta]       = useState(null);
   const [sessions, setSessions] = useState([]);
+  const [candidates, setCandidates] = useState([]);
+  const [candidateEdits, setCandidateEdits] = useState({});
+  const [candidateBusyId, setCandidateBusyId] = useState(null);
   const [msg, setMsg]         = useState({ type: '', text: '' });
   const [loading, setLoading] = useState(false);
   const [subjects, setSubjects] = useState([]);
   const [savedSessionId, setSavedSessionId] = useState(null);
   const [selectedSession, setSelectedSession] = useState(null);
 
+  const loadCandidates = useCallback(() => {
+    return getCandidateSessions()
+      .then(res => {
+        const rows = res.data?.candidates || res.data?.candidate_sessions || res.data?.sessions || [];
+        setCandidates(rows);
+      })
+      .catch(() => setCandidates([]));
+  }, []);
+
   useEffect(() => {
     getDashboardMeta().then(res => setMeta(res.data)).catch(() => {});
     getStudySessions().then(res => setSessions(res.data.sessions || [])).catch(() => {});
+    loadCandidates();
     listSyllabuses().then(res => {
       const available = [...new Set((res.data.syllabuses || []).map(f => f.subject).filter(subject => subject && subject !== 'Unclassified'))];
       setSubjects(available);
     }).catch(() => {});
-  }, []);
+  }, [loadCandidates]);
 
   useEffect(() => {
     if (!selectedSession) return undefined;
@@ -36,6 +57,60 @@ export default function StudyLogPage() {
   const handleChange = e => {
     setSavedSessionId(null);
     setForm(current => ({ ...current, [e.target.name]: e.target.value }));
+  };
+
+  const handleCandidateEdit = (id, field, value) => {
+    setCandidateEdits(prev => ({
+      ...prev,
+      [id]: { ...(prev[id] || {}), [field]: value },
+    }));
+  };
+
+  const handleConfirmCandidate = async (candidate) => {
+    const edits = candidateEdits[candidate.id] || {};
+    const subject = (edits.subject ?? candidate.subject ?? '').trim();
+    const durationMin = Number(edits.duration_min ?? candidate.active_duration_min ?? candidate.duration_min ?? 15);
+    if (!subject) {
+      setMsg({ type: 'error', text: 'Enter a subject name before confirming this captured session.' });
+      return;
+    }
+    setCandidateBusyId(candidate.id);
+    setMsg({ type: '', text: '' });
+    try {
+      const payload = {
+        subject,
+        topic: edits.topic ?? candidate.topic ?? '',
+        duration_min: Math.max(1, Math.min(600, Math.round(durationMin))),
+      };
+      if (edits.sleep_hours !== undefined && edits.sleep_hours !== '') {
+        payload.sleep_hours = Number(edits.sleep_hours);
+      }
+      await confirmCandidateSession(candidate.id, payload);
+      setMsg({ type: 'success', text: `Confirmed auto-captured session for ${subject} (${payload.duration_min} min).` });
+      await Promise.all([
+        loadCandidates(),
+        getStudySessions().then(res => setSessions(res.data.sessions || [])).catch(() => {}),
+        getDashboardMeta().then(res => setMeta(res.data)).catch(() => {}),
+      ]);
+    } catch (err) {
+      setMsg({ type: 'error', text: err?.response?.data?.error || 'Could not confirm candidate session.' });
+    } finally {
+      setCandidateBusyId(null);
+    }
+  };
+
+  const handleDismissCandidate = async (candidateId) => {
+    setCandidateBusyId(candidateId);
+    setMsg({ type: '', text: '' });
+    try {
+      await dismissCandidateSession(candidateId);
+      setCandidates(prev => prev.filter(item => item.id !== candidateId));
+      setMsg({ type: 'success', text: 'Dismissed auto-captured session.' });
+    } catch (err) {
+      setMsg({ type: 'error', text: err?.response?.data?.error || 'Could not dismiss candidate session.' });
+    } finally {
+      setCandidateBusyId(null);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -114,6 +189,92 @@ export default function StudyLogPage() {
             </div>
           </div>
 
+          {/* ── Pending Auto-Captured Candidate Sessions ── */}
+          {candidates.length > 0 && (
+            <section style={{
+              marginBottom: '2rem', padding: '1.15rem 1.25rem', borderRadius: 12,
+              background: 'rgba(180,145,90,0.08)', border: '1px solid rgba(180,145,90,0.32)',
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+                <div>
+                  <span className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>AUTO-CAPTURED IN-APP ACTIVITY</span>
+                  <h2 style={{ fontFamily: 'Newsreader, serif', fontSize: '1.25rem', color: 'var(--primary)', margin: '0.2rem 0 0' }}>
+                    Pending Candidate Sessions ({candidates.length})
+                  </h2>
+                </div>
+                <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Review and confirm with one click, or dismiss</span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                {candidates.map(item => {
+                  const edits = candidateEdits[item.id] || {};
+                  const subjVal = edits.subject ?? item.subject ?? '';
+                  const durVal = edits.duration_min ?? Math.max(1, Math.round(item.active_duration_min ?? item.duration_min ?? 1));
+                  const busy = candidateBusyId === item.id;
+                  return (
+                    <div key={item.id} style={{
+                      display: 'grid', gridTemplateColumns: 'minmax(160px, 1.4fr) minmax(95px, 0.7fr) auto',
+                      gap: '0.65rem', alignItems: 'center', padding: '0.75rem',
+                      background: 'rgba(17,20,14,0.55)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 10,
+                    }}>
+                      <div>
+                        <input
+                          className="ghost-input"
+                          style={{ minHeight: 36, padding: '0.4rem 0.65rem', fontSize: '0.85rem' }}
+                          list="study-subject-suggestions"
+                          value={subjVal}
+                          placeholder="Subject"
+                          aria-label={`Candidate session ${item.id} subject`}
+                          onChange={e => handleCandidateEdit(item.id, 'subject', e.target.value)}
+                        />
+                        <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                          {item.topic ? `${item.topic} · ` : ''}
+                          {item.start_time ? `Started ${item.start_time}` : `Captured ${item.created_at || ''}`}
+                          {item.event_count != null ? ` · ${item.event_count} events` : ''}
+                        </small>
+                      </div>
+                      <div>
+                        <input
+                          className="ghost-input"
+                          style={{ minHeight: 36, padding: '0.4rem 0.65rem', fontSize: '0.85rem' }}
+                          type="number"
+                          min="1"
+                          max="600"
+                          step="1"
+                          value={durVal}
+                          aria-label={`Candidate session ${item.id} duration in minutes`}
+                          onChange={e => handleCandidateEdit(item.id, 'duration_min', e.target.value)}
+                        />
+                        <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                          active min
+                        </small>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="glow-button"
+                          style={{ minHeight: 36, padding: '0.45rem 0.85rem', fontSize: '0.78rem' }}
+                          disabled={busy}
+                          onClick={() => handleConfirmCandidate(item)}
+                        >
+                          {busy ? 'Saving…' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          style={{ minHeight: 36, padding: '0.45rem 0.75rem', fontSize: '0.78rem' }}
+                          disabled={busy}
+                          onClick={() => handleDismissCandidate(item.id)}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '1.5rem' }}>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -126,7 +287,7 @@ export default function StudyLogPage() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 <label className="label-sm" style={{ marginBottom: '0.5rem' }}>Active Study Duration (Minutes)</label>
-                <input className="ghost-input" name="duration_min" type="number" min="10" max="300" step="5" value={form.duration_min} onChange={handleChange} required />
+                <input className="ghost-input" name="duration_min" type="number" min="1" max="600" step="1" value={form.duration_min} onChange={handleChange} required />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
                 <Link to="/quiz-setup" onClick={handleQuizLink} state={{ studySession: { ...form, subject: form.subject.trim() }, studySessionId: savedSessionId }} style={{
@@ -203,9 +364,6 @@ export default function StudyLogPage() {
                 ['Session start', selectedSession.start_time],
                 ['Saved at', selectedSession.created_at],
                 ['Sleep last night', selectedSession.sleep_hours == null ? null : `${selectedSession.sleep_hours} hours`],
-                ['Sleep quality', selectedSession.sleep_quality == null ? null : `${selectedSession.sleep_quality} / 5`],
-                ['How rested', selectedSession.rested_rating == null ? null : `${selectedSession.rested_rating} / 5`],
-                ['Subject difficulty', selectedSession.subject_difficulty == null ? null : `${selectedSession.subject_difficulty} / 5`],
               ].map(([label, value]) => <div key={label} style={{ padding: '.85rem 1rem', borderRadius: 9, background: 'rgba(255,255,255,.045)', border: '1px solid rgba(255,255,255,.07)' }}>
                 <span className="label-sm" style={{ fontSize: '.65rem' }}>{label}</span>
                 <div style={{ color: value ? 'var(--on-surface-variant)' : 'var(--text-muted)', marginTop: '.35rem', overflowWrap: 'anywhere' }}>{value || 'Not recorded'}</div>

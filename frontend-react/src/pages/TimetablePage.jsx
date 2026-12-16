@@ -54,7 +54,16 @@ export default function TimetablePage() {
     const response = await getAcademicSchedules();
     const next = response.data;
     setData(next);
-    const current = next.schedules.find(item => String(item.id) === String(preferredId));
+    if (preferredId === '') {
+      setSelectedId('');
+      setVariant('default');
+      setEffectiveFrom('');
+      setEffectiveTo('');
+      return next;
+    }
+    const current = preferredId != null
+      ? next.schedules.find(item => String(item.id) === String(preferredId))
+      : null;
     const chosen = current || next.schedules.find(item => item.is_active) || next.schedules[0];
     setSelectedId(chosen ? String(chosen.id) : '');
     if (chosen) {
@@ -65,12 +74,14 @@ export default function TimetablePage() {
     return next;
   };
 
-  useEffect(() => { refresh('').catch(() => setMessage({ type: 'error', text: 'Could not load timetable records.' })); }, []);
+  useEffect(() => { refresh(null).catch(() => setMessage({ type: 'error', text: 'Could not load timetable records.' })); }, []);
 
   const selected = data.schedules.find(item => String(item.id) === String(selectedId));
   const selectedRows = (selected?.events || []).filter(row => (row.schedule_variant || 'default') === variant);
-  const weeklyRows = selectedRows.filter(row => row.event_type === 'class' && row.day_of_week != null);
-  const datedRows = selectedRows.filter(row => row.event_type !== 'class' || row.event_date);
+  const manualRows = (data.events || []).filter(row => row.schedule_id == null);
+  const activeRows = selected ? selectedRows : manualRows;
+  const weeklyRows = activeRows.filter(row => row.event_type === 'class' && row.day_of_week != null);
+  const datedRows = activeRows.filter(row => row.event_type !== 'class' || row.event_date);
   const timeSlots = [...new Set(weeklyRows.filter(row => row.start_time && row.end_time).map(row => `${row.start_time}–${row.end_time}`))].sort();
   const needsActivation = Boolean(selected && (!selected.is_active || variant !== selected.active_variant));
 
@@ -90,14 +101,15 @@ export default function TimetablePage() {
   };
 
   const changeRow = (id, field, value) => {
-    const existing = selectedRows.find(row => row.id === id);
+    const existing = activeRows.find(row => row.id === id);
     setRowEdits(current => ({ ...current, [id]: { ...(current[id] || existing), [field]: value } }));
   };
   const saveRow = async id => {
-    const row = rowEdits[id] || selectedRows.find(item => item.id === id);
+    const row = rowEdits[id] || activeRows.find(item => item.id === id);
+    if (!row) return;
     setSaving(true); setMessage({ type: '', text: '' });
     try {
-      await updateAcademicEvent(id, { ...row, day_of_week: row.day_of_week === '' ? null : Number(row.day_of_week) });
+      await updateAcademicEvent(id, { ...row, day_of_week: row.day_of_week === '' || row.day_of_week == null ? null : Number(row.day_of_week) });
       setRowEdits(current => { const next = { ...current }; delete next[id]; return next; });
       await refresh(selectedId);
       setMessage({ type: 'success', text: 'Period saved. Workload and study availability use the updated schedule.' });
@@ -138,7 +150,7 @@ export default function TimetablePage() {
     try {
       await deleteAcademicSchedule(selected.id);
       setMessage({ type: 'success', text: 'Schedule removed.' });
-      await refresh('');
+      await refresh(null);
     } catch (error) { setMessage({ type: 'error', text: reportError(error) }); }
     finally { setSaving(false); }
   };
@@ -159,7 +171,18 @@ export default function TimetablePage() {
     finally { setSaving(false); }
   };
 
-  const activeSchedule = useMemo(() => data.schedules.find(item => item.is_active), [data.schedules]);
+  const activeTimetable = useMemo(
+    () => data.schedules.find(item => item.is_active && item.category === 'timetable'),
+    [data.schedules],
+  );
+  const activeCalendar = useMemo(
+    () => data.schedules.find(item => item.is_active && item.category === 'calendar'),
+    [data.schedules],
+  );
+  const activeSummaryParts = [
+    activeTimetable ? `Timetable: ${activeTimetable.title}` : null,
+    activeCalendar ? `Academic calendar: ${activeCalendar.title}` : null,
+  ].filter(Boolean);
 
   return <div className="page-container ambient-bg">
     <NoiseOverlay />
@@ -198,7 +221,14 @@ export default function TimetablePage() {
 
       <section className="glass-panel" style={{ padding: '1.25rem', marginBottom: '1.25rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-          <div><span className="label-sm">SAVED SCHEDULE SOURCES</span><p style={{ color: 'var(--text-muted)', fontSize: '.8rem', margin: '.35rem 0 0' }}>{activeSchedule ? `Active: ${activeSchedule.title}` : 'No confirmed schedule. Drafts do not affect workload.'}</p></div>
+          <div>
+            <span className="label-sm">SAVED SCHEDULE SOURCES</span>
+            <p style={{ color: 'var(--text-muted)', fontSize: '.8rem', margin: '.35rem 0 0' }}>
+              {activeSummaryParts.length
+                ? `Active — ${activeSummaryParts.join(' · ')}`
+                : 'No confirmed schedule. Drafts do not affect workload.'}
+            </p>
+          </div>
           <select className="ghost-select" value={selectedId} onChange={event => {
             const next = data.schedules.find(item => String(item.id) === event.target.value);
             if (next) {
@@ -208,7 +238,7 @@ export default function TimetablePage() {
             setSelectedId(event.target.value); setVariant(next?.active_variant || next?.variants?.[0] || 'default');
             setEffectiveFrom(next?.effective_from || ''); setEffectiveTo(next?.effective_to || '');
           }}>
-            <option value="">Manual events only</option>{data.schedules.map(item => <option key={item.id} value={item.id}>{item.title} · {item.category}{item.is_active ? ' · Active' : ' · Draft/archive'}</option>)}
+            <option value="">Manual events only ({manualRows.length})</option>{data.schedules.map(item => <option key={item.id} value={item.id}>{item.title} · {item.category}{item.is_active ? ' · Active' : ' · Draft/archive'}</option>)}
           </select>
         </div>
         {selected && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '.75rem', marginTop: '1rem', alignItems: 'end' }}>
@@ -220,7 +250,7 @@ export default function TimetablePage() {
         </div>}
       </section>
 
-      {selected && <section className="glass-panel" style={{ padding: '1.25rem', marginBottom: '1.25rem' }}>
+      {selected ? <section className="glass-panel" style={{ padding: '1.25rem', marginBottom: '1.25rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', flexWrap: 'wrap', gap: '.75rem' }}>
           <div><span className="label-sm">{selected.is_active ? 'CONFIRMED SCHEDULE' : 'REVIEW EXTRACTED DRAFT'}</span><h2 className="newsreader" style={{ fontSize: '1.45rem', margin: '.35rem 0' }}>{selected.title}</h2></div>
           <div style={{ display: 'flex', gap: '.6rem', alignItems: 'end', flexWrap: 'wrap' }}>
@@ -234,7 +264,7 @@ export default function TimetablePage() {
           <div style={{ overflowX: 'auto', marginTop: '1rem' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
               <thead><tr><th style={thStyle}>Day</th>{timeSlots.map(slot => <th key={slot} style={thStyle}>{slot}</th>)}</tr></thead>
-              <tbody>{DAYS.slice(0, 6).map((day, dayIndex) => <tr key={day}>
+              <tbody>{DAYS.map((day, dayIndex) => <tr key={day}>
                 <th style={thStyle}>{day}</th>{timeSlots.map(slot => {
                   const [start, end] = slot.split('–');
                   const cells = weeklyRows.filter(row => Number(row.day_of_week) === dayIndex && row.start_time === start && row.end_time === end);
@@ -257,6 +287,34 @@ export default function TimetablePage() {
             onChange={(field, value) => changeRow(row.id, field, value)} onSave={() => saveRow(row.id)} onDelete={() => removeRow(row.id)} saving={saving} />)}</tbody>
         </table></div>}
         {datedRows.some(row => row.extraction_notes) && <div style={{ marginTop: '.75rem', color: '#fbbf24', fontSize: '.76rem' }}>{datedRows.filter(row => row.extraction_notes).map(row => `${row.title}: ${row.extraction_notes}`).join(' · ')}</div>}
+      </section> : <section className="glass-panel" style={{ padding: '1.25rem', marginBottom: '1.25rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '.75rem' }}>
+          <div>
+            <span className="label-sm">MANUAL ACADEMIC EVENTS</span>
+            <h2 className="newsreader" style={{ fontSize: '1.45rem', margin: '.35rem 0' }}>Manually Added Classes & Deadlines</h2>
+          </div>
+          <span style={{ fontSize: '.78rem', color: 'var(--text-muted)' }}>{manualRows.length} manual event{manualRows.length === 1 ? '' : 's'}</span>
+        </div>
+        {timeSlots.length > 0 && <div style={{ overflowX: 'auto', marginTop: '1rem' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
+            <thead><tr><th style={thStyle}>Day</th>{timeSlots.map(slot => <th key={slot} style={thStyle}>{slot}</th>)}</tr></thead>
+            <tbody>{DAYS.map((day, dayIndex) => <tr key={day}>
+              <th style={thStyle}>{day}</th>{timeSlots.map(slot => {
+                const [start, end] = slot.split('–');
+                const cells = weeklyRows.filter(row => Number(row.day_of_week) === dayIndex && row.start_time === start && row.end_time === end);
+                return <td key={slot} style={tdStyle}>{cells.map(row => <div key={row.id} style={{ padding: '.3rem', marginBottom: '.2rem', borderRadius: 5, background: 'rgba(180,145,90,.1)' }}>
+                  <strong style={{ fontSize: '.74rem' }}>{row.title}</strong><small style={{ display: 'block', color: 'var(--text-muted)' }}>{row.subject || 'Subject not identified'}</small>
+                </div>)}</td>;
+              })}</tr>)}</tbody>
+          </table>
+        </div>}
+        {manualRows.length > 0 ? <div style={{ overflowX: 'auto', marginTop: '1rem' }}>
+          <table style={{ width: '100%', minWidth: 1050, borderCollapse: 'collapse' }}>
+            <thead><tr>{['Course / event', 'Subject', 'Day / date', 'Type', 'Start', 'End', 'Source', 'Actions'].map(label => <th key={label} style={thStyle}>{label}</th>)}</tr></thead>
+            <tbody>{manualRows.map(row => <PeriodEditor key={row.id} event={rowEdits[row.id] || row}
+              onChange={(field, value) => changeRow(row.id, field, value)} onSave={() => saveRow(row.id)} onDelete={() => removeRow(row.id)} saving={saving} />)}</tbody>
+          </table>
+        </div> : <p style={{ color: 'var(--text-muted)', fontSize: '.82rem', marginTop: '.75rem', marginBottom: 0 }}>No manual events saved yet. Add a class, exam, or deadline below.</p>}
       </section>}
 
       <section className="glass-panel" style={{ padding: '1.25rem' }}>

@@ -5,9 +5,11 @@ const links = [
   { to: '/dashboard', label: 'Dashboard' },
   { to: '/log',       label: 'Study log' },
   { to: '/timetable', label: 'Timetable' },
+  { to: '/commute',   label: 'Commute' },
   { to: '/quiz-setup',label: 'Study tools' },
   { to: '/simulator', label: 'What-if planner' },
   { to: '/analytics', label: 'Quiz progress' },
+  { to: '/settings',  label: 'Settings' },
 ];
 
 export default function Navbar() {

@@ -1,21 +1,87 @@
 import json
+import math
 import threading
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, List
-from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
 import joblib
+import numpy as np
 import pandas as pd
+from sklearn.ensemble import RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-# Subject score model thresholds and wearable fatigue model contract.
+try:
+    from xgboost import XGBRegressor
+except Exception:
+    XGBRegressor = None
+
+try:
+    import shap
+except Exception:
+    shap = None
+
+# Subject score model thresholds, schema versions, and wearable fatigue model contract.
 SCORE_MIN_SAMPLES = 10
 SCORE_CALIBRATION_MIN_SAMPLES = 5
-SCORE_FEATURES = ("study_duration_hrs", "study_hour", "subject_difficulty", "sleep_hours",
-                  "sleep_quality", "readiness_score", "workload_score", "commute_deviation", "prior_subject_score",
-                  "prior_perceived_difficulty")
+SCORE_XGB_MIN_SAMPLES = 15
+SCORE_FEATURE_SCHEMA_VERSION = "score_v2"
+SCORE_MODEL_VERSION = "score-model-v2"
+
+# Note: legacy dead `sleep_quality` has been removed from SCORE_FEATURES;
+# older JSON snapshots containing `sleep_quality` remain readable because only
+# keys in SCORE_FEATURES are extracted.
+SCORE_FEATURES = (
+    "study_duration_hrs",
+    "study_hour",
+    "subject_difficulty",
+    "sleep_hours",
+    "readiness_score",
+    "workload_score",
+    "commute_deviation",
+    "prior_subject_score",
+    "prior_perceived_difficulty",
+)
+
+SCORE_FEATURE_LABELS = {
+    "study_duration_hrs": "Study duration (hrs)",
+    "study_hour": "Study hour of day",
+    "subject_difficulty": "Quiz / subject difficulty",
+    "sleep_hours": "Sleep duration (hrs)",
+    "readiness_score": "Fatigue readiness score",
+    "workload_score": "Academic workload score",
+    "commute_deviation": "Commute deviation (min)",
+    "prior_subject_score": "Prior subject average score",
+    "prior_perceived_difficulty": "Prior perceived difficulty",
+}
+
+DELAYED_RETENTION_MIN_SAMPLES = 6
+DELAYED_FEATURE_SCHEMA_VERSION = "delayed_v1"
+DELAYED_MODEL_VERSION = "delayed-retention-v1"
+DELAYED_RETENTION_FEATURES = (
+    "initial_score",
+    "delay_interval_days",
+    "study_duration_hrs",
+    "subject_difficulty",
+    "workload_score",
+    "readiness_score",
+)
+DELAYED_FEATURE_LABELS = {
+    "initial_score": "Initial immediate quiz score",
+    "delay_interval_days": "Delay interval (days)",
+    "study_duration_hrs": "Study duration (hrs)",
+    "subject_difficulty": "Quiz / subject difficulty",
+    "workload_score": "Academic workload score",
+    "readiness_score": "Fatigue readiness score",
+}
+
+EXPLAINABILITY_NOTE = (
+    "Feature attributions show how the model weighted inputs for this forecast based on "
+    "historical associations in your data; they explain model behavior and are not causal proof."
+)
 
 FATIGUE_FEATURES = (
     "sleep_duration_min", "sleep_efficiency_pct", "sleep_fragmentation_index",
@@ -29,6 +95,7 @@ FATIGUE_MODEL_PATH = Path(__file__).resolve().parents[1] / "fatigue_model" / "mo
 _FATIGUE_MODEL = None
 _FATIGUE_MODEL_ERROR = None
 _FATIGUE_MODEL_LOCK = threading.Lock()
+
 
 def _load_fatigue_model():
     global _FATIGUE_MODEL, _FATIGUE_MODEL_ERROR
@@ -93,55 +160,603 @@ def predict_wearable_fatigue(features: Dict[str, Any], feature_sources: Dict[str
             "message": "Experimental estimate from the trained wearable-feature model. Missing inputs were median-imputed by its training pipeline."}
 
 
-def predict_subject_score(attempts: List[Dict[str, Any]], scenario: Dict[str, Any],
-                         calibration_bias: float = 0.0, calibration_samples: int = 0) -> Dict[str, Any]:
-    """Fit a student-and-subject score model from linked quiz/session outcome rows."""
+# --------------------------------------------------------------------------- #
+# Internal ML Evaluation, Interval, and Attribution Helpers
+# --------------------------------------------------------------------------- #
+
+def _to_float_or_nan(value: Any) -> float:
+    if value is None or value == "":
+        return float("nan")
+    try:
+        fval = float(value)
+        return fval if math.isfinite(fval) else float("nan")
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _parse_snapshot(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+    return {}
+
+
+def _order_chronologically(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Ensure records are ordered chronologically without disrupting pre-ordered inputs."""
+    if not records:
+        return records
+    if all(r.get("created_at") for r in records):
+        return sorted(records, key=lambda r: (str(r["created_at"]), int(r.get("id") or r["_idx"]), r["_idx"]))
+    if all(r.get("id") is not None for r in records):
+        return sorted(records, key=lambda r: (int(r["id"]), r["_idx"]))
+    return records
+
+
+def _regression_error_metrics(y_true: Sequence[float], y_pred: Sequence[float]) -> Dict[str, Any]:
+    if not y_true:
+        return {"mae": None, "rmse": None, "n": 0}
+    yt = np.asarray(y_true, dtype=float)
+    yp = np.asarray(y_pred, dtype=float)
+    err = yp - yt
+    return {
+        "mae": round(float(np.mean(np.abs(err))), 2),
+        "rmse": round(float(np.sqrt(np.mean(err ** 2))), 2),
+        "n": int(len(yt)),
+    }
+
+
+def _conformal_prediction_interval(
+    point_prediction: float,
+    abs_residuals: Sequence[float],
+    coverage: float = 0.80,
+) -> Dict[str, Any]:
+    """Compute a clipped split-conformal prediction interval from chronological residuals."""
+    arr = np.asarray([abs(float(r)) for r in abs_residuals if r is not None and math.isfinite(float(r))], dtype=float)
+    n = len(arr)
+    if n == 0:
+        half_width = 0.0
+    else:
+        q = min(1.0, float(np.ceil((n + 1) * coverage)) / n)
+        half_width = float(np.quantile(arr, q, method="higher"))
+    low = max(0.0, point_prediction - half_width)
+    high = min(100.0, point_prediction + half_width)
+    return {
+        "low": round(low, 1),
+        "high": round(high, 1),
+        "coverage": round(float(coverage), 2),
+        "half_width": round(half_width, 1),
+        "method": "chronological_conformal_residuals",
+        "calibration_residuals": n,
+    }
+
+
+def _make_imputer() -> SimpleImputer:
+    try:
+        return SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True)
+    except TypeError:
+        return SimpleImputer(strategy="median", add_indicator=True)
+
+
+def _build_candidate_pipeline(model_name: str) -> Tuple[Any, Dict[str, Any]]:
+    if model_name == "Ridge":
+        params = {"alpha": 1.0}
+        return make_pipeline(_make_imputer(), StandardScaler(), Ridge(**params)), params
+    if model_name == "RandomForestRegressor":
+        params = {"n_estimators": 40, "max_depth": 4, "min_samples_leaf": 2, "random_state": 42}
+        return make_pipeline(_make_imputer(), RandomForestRegressor(**params)), params
+    if model_name == "XGBRegressor" and XGBRegressor is not None:
+        params = {
+            "n_estimators": 40,
+            "max_depth": 3,
+            "learning_rate": 0.08,
+            "subsample": 0.8,
+            "random_state": 42,
+            "verbosity": 0,
+            "n_jobs": 1,
+        }
+        return make_pipeline(_make_imputer(), XGBRegressor(**params)), params
+    raise ValueError(f"Unsupported candidate model: {model_name}")
+
+
+def _transform_before_estimator(pipeline, X: np.ndarray) -> np.ndarray:
+    out = X
+    for _, step in pipeline.steps[:-1]:
+        out = step.transform(out)
+    return np.asarray(out, dtype=float)
+
+
+def _compute_feature_attributions(
+    pipeline,
+    X_train: np.ndarray,
+    x_query: np.ndarray,
+    feature_names: Sequence[str],
+    feature_labels: Dict[str, str],
+    scenario: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], str]:
+    """Compute per-feature attributions via SHAP with fast deterministic fallback."""
+    X_train_t = _transform_before_estimator(pipeline, X_train)
+    x_query_t = _transform_before_estimator(pipeline, x_query)
+    estimator = pipeline.steps[-1][1]
+    imputer = pipeline.steps[0][1]
+
+    raw_contrib: Optional[np.ndarray] = None
+    method = "linear_standardized_fallback"
+
+    if isinstance(estimator, Ridge):
+        if shap is not None:
+            try:
+                explainer = shap.LinearExplainer(estimator, X_train_t)
+                sv = explainer.shap_values(x_query_t)
+                arr = np.asarray(sv, dtype=float).reshape(-1)
+                if arr.shape[0] == X_train_t.shape[1] and np.all(np.isfinite(arr)):
+                    raw_contrib = arr
+                    method = "shap_linear"
+            except Exception:
+                raw_contrib = None
+        if raw_contrib is None:
+            mean_t = np.mean(X_train_t, axis=0)
+            coef = np.asarray(estimator.coef_, dtype=float).reshape(-1)
+            raw_contrib = coef * (x_query_t[0] - mean_t)
+            method = "linear_standardized_fallback"
+    else:
+        if shap is not None:
+            try:
+                explainer = shap.TreeExplainer(estimator)
+                sv = explainer.shap_values(x_query_t)
+                arr = np.asarray(sv, dtype=float).reshape(-1)
+                if arr.shape[0] == X_train_t.shape[1] and np.all(np.isfinite(arr)):
+                    raw_contrib = arr
+                    method = "shap_tree"
+            except Exception:
+                raw_contrib = None
+        if raw_contrib is None:
+            # Deterministic interventional marginal attribution fallback:
+            # f(x) - E_{X_j}[f(x_{-j}, X_j)] over up to 64 evenly spaced training rows.
+            q_pred = float(estimator.predict(x_query_t)[0])
+            n_bg = X_train_t.shape[0]
+            if n_bg > 64:
+                bg_idx = np.linspace(0, n_bg - 1, 64, dtype=int)
+                bg = X_train_t[bg_idx]
+            else:
+                bg = X_train_t
+            deltas = np.zeros(X_train_t.shape[1], dtype=float)
+            for j in range(X_train_t.shape[1]):
+                col_vals = bg[:, j]
+                if np.all(np.abs(col_vals - x_query_t[0, j]) < 1e-12):
+                    continue
+                batch = np.repeat(x_query_t, bg.shape[0], axis=0)
+                batch[:, j] = col_vals
+                deltas[j] = q_pred - float(np.mean(estimator.predict(batch)))
+            raw_contrib = deltas
+            method = "marginal_baseline_fallback"
+
+    p = len(feature_names)
+    agg = np.zeros(p, dtype=float)
+
+    # Map base imputed columns + optional missingness indicator columns back to original features.
+    stats = getattr(imputer, "statistics_", None)
+    keep_empty = bool(getattr(imputer, "keep_empty_features", False))
+    if stats is not None and not keep_empty:
+        kept_indices = [int(i) for i, val in enumerate(stats) if not (isinstance(val, float) and math.isnan(val))]
+    else:
+        kept_indices = list(range(p))
+
+    for pos, orig_idx in enumerate(kept_indices):
+        if pos < len(raw_contrib) and 0 <= orig_idx < p:
+            agg[orig_idx] += float(raw_contrib[pos])
+
+    indicator = getattr(imputer, "indicator_", None)
+    if indicator is not None and getattr(indicator, "features_", None) is not None:
+        offset = len(kept_indices)
+        for k, orig_idx in enumerate(indicator.features_):
+            col = offset + k
+            if col < len(raw_contrib) and 0 <= int(orig_idx) < p:
+                agg[int(orig_idx)] += float(raw_contrib[col])
+
+    attributions: List[Dict[str, Any]] = []
+    for idx, feat in enumerate(feature_names):
+        raw_val = scenario.get(feat)
+        clean_val = None
+        if raw_val not in (None, ""):
+            try:
+                fval = float(raw_val)
+                clean_val = round(fval, 3) if math.isfinite(fval) else None
+            except (TypeError, ValueError):
+                clean_val = None
+        contrib = float(agg[idx]) if math.isfinite(agg[idx]) else 0.0
+        attributions.append({
+            "feature": feat,
+            "label": feature_labels.get(feat, feat.replace("_", " ").capitalize()),
+            "contribution": round(contrib, 2),
+            "value": clean_val,
+        })
+    attributions.sort(key=lambda item: abs(item["contribution"]), reverse=True)
+    return attributions, method
+
+
+def predict_subject_score(
+    attempts: List[Dict[str, Any]],
+    scenario: Dict[str, Any],
+    calibration_bias: float = 0.0,
+    calibration_samples: int = 0,
+) -> Dict[str, Any]:
+    """Fit a chronological student-and-subject score model from linked quiz outcome rows.
+
+    Compares Ridge vs RandomForestRegressor (and XGBRegressor when installed and
+    n >= 15) via strictly chronological expanding-window evaluation alongside
+    last-score and subject/topic-mean baselines, computes an 80% conformal
+    prediction interval from out-of-sample chronological residuals, and returns
+    SHAP / exact linear feature attributions with a non-causal disclaimer.
+    """
     model_info = {
-        "model": "Per-student, per-subject Ridge regression",
+        "model": "Per-student, per-subject chronological score model",
         "training_features": list(SCORE_FEATURES),
         "required_features": list(SCORE_FEATURES[:3]),
         "target": "observed quiz score (0-100)",
         "retrain_policy": "Refit on each prediction request using all eligible linked attempts for this student and subject.",
         "calibration_samples": calibration_samples,
         "calibration_minimum": SCORE_CALIBRATION_MIN_SAMPLES,
+        "model_version": SCORE_MODEL_VERSION,
+        "feature_schema_version": SCORE_FEATURE_SCHEMA_VERSION,
+        "explainability_note": EXPLAINABILITY_NOTE,
     }
-    valid = []
-    for attempt in attempts:
+    valid_records: List[Dict[str, Any]] = []
+    for idx, attempt in enumerate(attempts or []):
         try:
-            snapshot = json.loads(attempt.get("feature_snapshot") or "{}")
-            if (attempt.get("score") is not None and all(snapshot.get(k) is not None for k in SCORE_FEATURES[:3])
-                    and snapshot.get("study_duration_hrs") is not None and snapshot.get("subject_difficulty") is not None):
-                valid.append((snapshot, float(attempt["score"])))
+            snapshot = _parse_snapshot(attempt.get("feature_snapshot"))
+            if (
+                attempt.get("score") is not None
+                and all(snapshot.get(k) is not None for k in SCORE_FEATURES[:3])
+                and snapshot.get("study_duration_hrs") is not None
+                and snapshot.get("subject_difficulty") is not None
+            ):
+                valid_records.append({
+                    "_idx": idx,
+                    "id": attempt.get("id"),
+                    "created_at": attempt.get("created_at"),
+                    "topic": str(attempt.get("topic") or "").strip(),
+                    "snapshot": snapshot,
+                    "score": float(attempt["score"]),
+                })
         except (ValueError, TypeError):
             continue
-    if len(valid) < SCORE_MIN_SAMPLES:
-        return {"status": "insufficient_data", "score": None, "training_samples": len(valid),
-                "minimum_samples": SCORE_MIN_SAMPLES,
-                **model_info,
-                "message": f"This subject needs {SCORE_MIN_SAMPLES - len(valid)} more linked quiz attempts before its model can train."}
-    x = [[row.get(k) for k in SCORE_FEATURES] for row, _ in valid]
-    y = [score for _, score in valid]
-    model = make_pipeline(SimpleImputer(strategy="median", add_indicator=True), StandardScaler(), Ridge(alpha=1.0))
-    model.fit(x, y)
-    raw_score = max(0.0, min(100.0, float(model.predict([[scenario.get(k) for k in SCORE_FEATURES]])[0])))
-    applied_bias = calibration_bias if calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES else 0.0
+
+    valid_records = _order_chronologically(valid_records)
+    n = len(valid_records)
+    if n < SCORE_MIN_SAMPLES:
+        return {
+            "status": "insufficient_data",
+            "score": None,
+            "training_samples": n,
+            "minimum_samples": SCORE_MIN_SAMPLES,
+            "samples_remaining": SCORE_MIN_SAMPLES - n,
+            "model_name": None,
+            **model_info,
+            "message": f"This subject needs {SCORE_MIN_SAMPLES - n} more linked quiz attempts before its model can train.",
+        }
+
+    X = np.asarray(
+        [[_to_float_or_nan(rec["snapshot"].get(k)) for k in SCORE_FEATURES] for rec in valid_records],
+        dtype=float,
+    )
+    y = np.asarray([rec["score"] for rec in valid_records], dtype=float)
+    topics = [rec["topic"].casefold() for rec in valid_records]
+
+    candidate_names = ["Ridge", "RandomForestRegressor"]
+    if XGBRegressor is not None and n >= SCORE_XGB_MIN_SAMPLES:
+        candidate_names.append("XGBRegressor")
+
+    # Strictly chronological expanding-window evaluation (no future leakage).
+    eval_start = max(5, n - 40)
+    if eval_start >= n:
+        eval_start = max(1, n - 3)
+    eval_indices = list(range(eval_start, n))
+
+    y_eval: List[float] = []
+    last_score_preds: List[float] = []
+    topic_mean_preds: List[float] = []
+    subject_mean_preds: List[float] = []
+    candidate_preds: Dict[str, List[float]] = {name: [] for name in candidate_names}
+
+    for t in eval_indices:
+        y_hist = y[:t]
+        y_eval.append(float(y[t]))
+        last_score_preds.append(float(y_hist[-1]))
+        subj_mean = float(np.mean(y_hist))
+        subject_mean_preds.append(subj_mean)
+
+        topic_t = topics[t]
+        if topic_t:
+            same_topic_scores = [float(y[i]) for i in range(t) if topics[i] == topic_t]
+            topic_mean_preds.append(
+                float(np.mean(same_topic_scores)) if same_topic_scores else subj_mean
+            )
+        else:
+            topic_mean_preds.append(subj_mean)
+
+        X_tr, y_tr = X[:t], y[:t]
+        X_te = X[t:t + 1]
+        for name in candidate_names:
+            try:
+                pipe, _ = _build_candidate_pipeline(name)
+                pipe.fit(X_tr, y_tr)
+                pred_t = float(np.clip(pipe.predict(X_te)[0], 0.0, 100.0))
+            except Exception:
+                pred_t = subj_mean
+            candidate_preds[name].append(pred_t)
+
+    baseline_metrics = {
+        "last_score": _regression_error_metrics(y_eval, last_score_preds),
+        "topic_mean": _regression_error_metrics(y_eval, topic_mean_preds),
+        "subject_mean": _regression_error_metrics(y_eval, subject_mean_preds),
+    }
+
+    candidate_metrics: Dict[str, Dict[str, Any]] = {}
+    for name in candidate_names:
+        candidate_metrics[name] = _regression_error_metrics(y_eval, candidate_preds[name])
+
+    # Select best candidate by chronological MAE (tie-break on RMSE; prefer Ridge on ties).
+    best_name = "Ridge"
+    best_mae = candidate_metrics["Ridge"]["mae"]
+    best_rmse = candidate_metrics["Ridge"]["rmse"]
+    for name in candidate_names:
+        if name == "Ridge":
+            continue
+        c_mae = candidate_metrics[name]["mae"]
+        c_rmse = candidate_metrics[name]["rmse"]
+        if c_mae is None:
+            continue
+        if best_mae is None or c_mae < best_mae - 1e-6 or (
+            abs(c_mae - best_mae) <= 1e-6 and c_rmse is not None and best_rmse is not None and c_rmse < best_rmse - 1e-6
+        ):
+            best_name = name
+            best_mae = c_mae
+            best_rmse = c_rmse
+
+    model, best_hyperparams = _build_candidate_pipeline(best_name)
+    model.fit(X, y)
+
+    x_scenario = np.asarray([[_to_float_or_nan(scenario.get(k)) for k in SCORE_FEATURES]], dtype=float)
+    raw_score = max(0.0, min(100.0, float(model.predict(x_scenario)[0])))
+    applied_bias = float(calibration_bias) if calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES else 0.0
     score = max(0.0, min(100.0, raw_score + applied_bias))
+
+    # 80% conformal prediction interval from chronological out-of-sample residuals.
+    abs_residuals = [abs(yt - yp) for yt, yp in zip(y_eval, candidate_preds[best_name])]
+    prediction_interval = _conformal_prediction_interval(score, abs_residuals, coverage=0.80)
+
+    # Feature attributions (SHAP when available, deterministic fallback otherwise).
+    feature_attributions, attribution_method = _compute_feature_attributions(
+        model, X, x_scenario, SCORE_FEATURES, SCORE_FEATURE_LABELS, scenario
+    )
+
     hours = list(range(8, 23))
     sweep_rows = []
     for hour in hours:
-        candidate = dict(scenario)
-        candidate['study_hour'] = hour
-        sweep_rows.append([candidate.get(k) for k in SCORE_FEATURES])
-    sweep_scores = [round(max(0.0, min(100.0, float(v) + applied_bias)), 1)
-                    for v in model.predict(sweep_rows)]
-    return {"status": "personalized_subject_model", "score": round(score, 1),
-            "raw_score": round(raw_score, 1),
-            "bias_correction": round(applied_bias, 2),
-            "calibration_applied": calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES,
-            "training_samples": len(valid), "minimum_samples": SCORE_MIN_SAMPLES,
-            **model_info,
-            "sweep_labels": [f"{h:02d}:00" for h in hours], "sweep_scores": sweep_scores,
-            "model_description": "Ridge regression refit on every prediction request."}
+        candidate_scenario = dict(scenario)
+        candidate_scenario["study_hour"] = hour
+        sweep_rows.append([_to_float_or_nan(candidate_scenario.get(k)) for k in SCORE_FEATURES])
+    sweep_array = np.asarray(sweep_rows, dtype=float)
+    sweep_scores = [round(max(0.0, min(100.0, float(v) + applied_bias)), 1) for v in model.predict(sweep_array)]
+
+    training_cutoff = (
+        str(valid_records[-1]["created_at"])
+        if valid_records[-1].get("created_at")
+        else datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    )
+    evaluation_metrics = {
+        "mae": candidate_metrics[best_name]["mae"],
+        "rmse": candidate_metrics[best_name]["rmse"],
+        "eval_samples": len(eval_indices),
+        "candidates": candidate_metrics,
+    }
+
+    return {
+        "status": "personalized_subject_model",
+        "score": round(score, 1),
+        "raw_score": round(raw_score, 1),
+        "bias_correction": round(applied_bias, 2),
+        "calibration_applied": calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES,
+        "training_samples": n,
+        "minimum_samples": SCORE_MIN_SAMPLES,
+        **model_info,
+        "model": f"Per-student, per-subject {best_name} (selected chronologically)",
+        "model_name": best_name,
+        "hyperparameters": best_hyperparams,
+        "training_cutoff": training_cutoff,
+        "evaluation_metrics": evaluation_metrics,
+        "baseline_metrics": baseline_metrics,
+        "prediction_interval": prediction_interval,
+        "feature_attributions": feature_attributions,
+        "attribution_method": attribution_method,
+        "sweep_labels": [f"{h:02d}:00" for h in hours],
+        "sweep_scores": sweep_scores,
+        "model_description": (
+            f"{best_name} selected by chronological expanding-window evaluation "
+            f"(MAE {evaluation_metrics['mae']}, RMSE {evaluation_metrics['rmse']})."
+        ),
+    }
+
+
+def predict_delayed_retention(
+    attempts: List[Dict[str, Any]],
+    scenario: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Train a separate delayed-retention Ridge model exclusively on delayed quiz attempts.
+
+    Only rows with ``is_delayed_retention == 1`` and valid ``initial_score``,
+    ``delay_interval_days``, and observed delayed ``score`` are eligible.
+    """
+    valid_records: List[Dict[str, Any]] = []
+    for idx, attempt in enumerate(attempts or []):
+        try:
+            if not bool(attempt.get("is_delayed_retention")):
+                continue
+            if attempt.get("score") is None:
+                continue
+            snapshot = _parse_snapshot(attempt.get("feature_snapshot"))
+            merged = dict(snapshot)
+            if attempt.get("initial_score") is not None:
+                merged["initial_score"] = attempt.get("initial_score")
+            if attempt.get("delay_interval_days") is not None:
+                merged["delay_interval_days"] = attempt.get("delay_interval_days")
+            if merged.get("initial_score") is None or merged.get("delay_interval_days") is None:
+                continue
+            init_score = float(merged["initial_score"])
+            delay_days = float(merged["delay_interval_days"])
+            score_val = float(attempt["score"])
+            if not (math.isfinite(init_score) and math.isfinite(delay_days) and math.isfinite(score_val)):
+                continue
+            merged["initial_score"] = init_score
+            merged["delay_interval_days"] = delay_days
+            valid_records.append({
+                "_idx": idx,
+                "id": attempt.get("id"),
+                "created_at": attempt.get("created_at"),
+                "features": merged,
+                "score": score_val,
+            })
+        except (TypeError, ValueError):
+            continue
+
+    valid_records = _order_chronologically(valid_records)
+    n = len(valid_records)
+    base_info = {
+        "model": "Per-student delayed-retention Ridge regression",
+        "model_name": "Ridge",
+        "model_version": DELAYED_MODEL_VERSION,
+        "feature_schema_version": DELAYED_FEATURE_SCHEMA_VERSION,
+        "training_features": list(DELAYED_RETENTION_FEATURES),
+        "required_features": ["initial_score", "delay_interval_days"],
+        "target": "observed delayed retention quiz score (0-100)",
+        "minimum_samples": DELAYED_RETENTION_MIN_SAMPLES,
+        "explainability_note": EXPLAINABILITY_NOTE,
+    }
+
+    if n < DELAYED_RETENTION_MIN_SAMPLES:
+        remaining = DELAYED_RETENTION_MIN_SAMPLES - n
+        return {
+            "status": "insufficient_data",
+            "score": None,
+            "predicted_retention_score": None,
+            "training_samples": n,
+            "samples_remaining": remaining,
+            **base_info,
+            "message": (
+                f"Delayed retention forecasting needs {remaining} more completed delayed "
+                f"retention quiz attempts (minimum {DELAYED_RETENTION_MIN_SAMPLES}) before training."
+            ),
+        }
+
+    X = np.asarray(
+        [[_to_float_or_nan(rec["features"].get(k)) for k in DELAYED_RETENTION_FEATURES] for rec in valid_records],
+        dtype=float,
+    )
+    y = np.asarray([rec["score"] for rec in valid_records], dtype=float)
+    initial_scores = np.asarray([rec["features"]["initial_score"] for rec in valid_records], dtype=float)
+
+    # Strictly chronological expanding-window evaluation.
+    eval_start = max(3, n - 40)
+    if eval_start >= n:
+        eval_start = max(1, n - 2)
+    eval_indices = list(range(eval_start, n))
+
+    y_eval: List[float] = []
+    model_preds: List[float] = []
+    immediate_preds: List[float] = []
+    delayed_mean_preds: List[float] = []
+
+    for t in eval_indices:
+        y_hist = y[:t]
+        y_eval.append(float(y[t]))
+        immediate_preds.append(float(np.clip(initial_scores[t], 0.0, 100.0)))
+        hist_mean = float(np.mean(y_hist))
+        delayed_mean_preds.append(hist_mean)
+
+        try:
+            pipe, _ = _build_candidate_pipeline("Ridge")
+            pipe.fit(X[:t], y[:t])
+            pred_t = float(np.clip(pipe.predict(X[t:t + 1])[0], 0.0, 100.0))
+        except Exception:
+            pred_t = hist_mean
+        model_preds.append(pred_t)
+
+    evaluation_metrics = _regression_error_metrics(y_eval, model_preds)
+    evaluation_metrics["eval_samples"] = len(eval_indices)
+    baseline_metrics = {
+        "immediate_score": _regression_error_metrics(y_eval, immediate_preds),
+        "delayed_mean": _regression_error_metrics(y_eval, delayed_mean_preds),
+    }
+
+    model, hyperparams = _build_candidate_pipeline("Ridge")
+    model.fit(X, y)
+
+    x_scenario = np.asarray(
+        [[_to_float_or_nan(scenario.get(k)) for k in DELAYED_RETENTION_FEATURES]],
+        dtype=float,
+    )
+    score = max(0.0, min(100.0, float(model.predict(x_scenario)[0])))
+    abs_residuals = [abs(yt - yp) for yt, yp in zip(y_eval, model_preds)]
+    prediction_interval = _conformal_prediction_interval(score, abs_residuals, coverage=0.80)
+    feature_attributions, attribution_method = _compute_feature_attributions(
+        model, X, x_scenario, DELAYED_RETENTION_FEATURES, DELAYED_FEATURE_LABELS, scenario
+    )
+
+    interval_curve = []
+    for days in (1, 3, 7, 14):
+        cand = dict(scenario)
+        cand["delay_interval_days"] = float(days)
+        x_cand = np.asarray(
+            [[_to_float_or_nan(cand.get(k)) for k in DELAYED_RETENTION_FEATURES]],
+            dtype=float,
+        )
+        pred_days = max(0.0, min(100.0, float(model.predict(x_cand)[0])))
+        interval_curve.append({
+            "interval_days": days,
+            "predicted_score": round(pred_days, 1),
+        })
+
+    init_val = scenario.get("initial_score")
+    expected_drop = None
+    if init_val is not None:
+        try:
+            expected_drop = round(float(init_val) - score, 1)
+        except (TypeError, ValueError):
+            expected_drop = None
+
+    training_cutoff = (
+        str(valid_records[-1]["created_at"])
+        if valid_records[-1].get("created_at")
+        else datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    )
+
+    return {
+        "status": "delayed_retention_model",
+        "score": round(score, 1),
+        "predicted_retention_score": round(score, 1),
+        "expected_retention_drop": expected_drop,
+        "training_samples": n,
+        "samples_remaining": 0,
+        **base_info,
+        "hyperparameters": hyperparams,
+        "training_cutoff": training_cutoff,
+        "evaluation_metrics": evaluation_metrics,
+        "baseline_metrics": baseline_metrics,
+        "prediction_interval": prediction_interval,
+        "feature_attributions": feature_attributions,
+        "attribution_method": attribution_method,
+        "interval_curve": interval_curve,
+        "model_description": (
+            f"Delayed-retention Ridge regression fit on {n} completed delayed quizzes "
+            f"(chronological MAE {evaluation_metrics['mae']}, RMSE {evaluation_metrics['rmse']})."
+        ),
+    }
+
 
 def calculate_workload_metrics(events: List[Dict[str, Any]], reference_date=None,
                                commute_duration_min=None) -> Dict[str, Any]:
@@ -271,6 +886,7 @@ def calculate_workload_metrics(events: List[Dict[str, Any]], reference_date=None
         'source_status': 'confirmed_records' if confirmed else 'no_confirmed_schedule',
     }
 
+
 def recommend_study_windows(
     events: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -324,6 +940,7 @@ def recommend_study_windows(
             'reason': 'No confirmed academic event conflicts with this window',
         })
     return candidates
+
 
 def predict_retention_context_aware(
     study_duration_hrs: float,
