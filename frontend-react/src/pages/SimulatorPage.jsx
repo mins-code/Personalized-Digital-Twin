@@ -394,7 +394,7 @@ export default function SimulatorPage() {
             <label className="label-sm" htmlFor="sim-subject">Subject</label>
             <select id="sim-subject" className="ghost-select" value={subject} onChange={e => setSubject(e.target.value)}>
               <option value="">{subjects.length ? 'Choose a subject' : 'No subjects recorded yet'}</option>
-              {subjects.map(s => {
+              {subjects.filter(s => s !== 'Sleep & Fatigue Check-in').map(s => {
                 const status = (modelStatus?.next_quiz_score?.subjects || [])
                   .find(item => item.subject?.toLowerCase() === s.toLowerCase());
                 const count = status?.training_samples ?? 0;

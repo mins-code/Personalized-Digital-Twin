@@ -93,7 +93,7 @@ export default function StudyActivityTracker() {
       getStudySessions().catch(() => ({ data: {} })),
     ]).then(([docRes, sessRes]) => {
       const docSubjects = (docRes.data?.syllabuses || []).map((d) => d.subject).filter(Boolean);
-      const sessSubjects = (sessRes.data?.sessions || []).map((s) => s.subject).filter(Boolean);
+      const sessSubjects = (sessRes.data?.sessions || []).map((s) => s.subject).filter((s) => s && s !== 'Sleep & Fatigue Check-in');
       setSubjectOptions([...new Set([...docSubjects, ...sessSubjects])]);
     });
     fetchCandidates();
