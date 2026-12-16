@@ -92,7 +92,7 @@ export default function LandingPage() {
         maxWidth: '1200px', margin: '0 auto', padding: '2rem 1.5rem 5rem',
         width: '100%', position: 'relative', zIndex: 10,
       }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '1.5rem' }}>
           {features.map(({ icon, title, desc }) => (
             <div key={title} className="glass-panel" style={{ borderRadius: 'var(--radius-2xl)', padding: '2rem' }}>
               <span className="material-symbols-outlined" style={{ fontSize: '2rem', color: 'var(--tertiary)', marginBottom: '1rem', display: 'block' }}>

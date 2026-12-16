@@ -55,7 +55,7 @@ function AttributionBars({ attributions, method, note }) {
           const isPositive = contrib >= 0;
           return (
             <div key={item.feature} style={{
-              display: 'grid', gridTemplateColumns: 'minmax(130px, 1.2fr) minmax(130px, 1.8fr) 72px',
+              display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1.8fr) 72px',
               gap: '0.65rem', alignItems: 'center', fontSize: '0.8rem',
             }}>
               <div style={{ overflow: 'hidden' }}>
@@ -309,7 +309,7 @@ export default function SimulatorPage() {
           )}
         </header>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(205px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(205px, 100%), 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
           <div className="glass-panel" style={{ padding: '1rem' }}>
             <span className="label-sm">Wearable fatigue estimate</span>
             <p style={{ marginTop: '.5rem', color: 'var(--on-surface-variant)' }}>{fatigue.fatigue_label || fatigue.message || 'No estimate available'}</p>
@@ -352,10 +352,18 @@ export default function SimulatorPage() {
               {Object.entries(retentionScenario?.components || {}).map(([key, value]) => (
                 <span key={key} style={{ padding: '.5rem .7rem', borderRadius: 8, background: 'rgba(255,255,255,.04)', fontSize: '.72rem', color: 'var(--on-surface-variant)' }}>
                   {key.replaceAll('_', ' ')}: {value}
+                  {retentionScenario?.contributions?.[key] != null && ` → ${retentionScenario.contributions[key]} pts (weight ${Math.round((retentionScenario.weights?.[key] ?? 0) * 100)}%)`}
                 </span>
               ))}
             </div>
           </div>
+          {Object.keys(retentionScenario?.missing_components || {}).length > 0 && (
+            <ul style={{ color: 'var(--text-muted)', fontSize: '.72rem', margin: '.6rem 0 0', paddingLeft: '1.1rem' }}>
+              {Object.entries(retentionScenario.missing_components).map(([key, reason]) => (
+                <li key={key}>Missing {key.replaceAll('_', ' ')}: {reason}</li>
+              ))}
+            </ul>
+          )}
           {retentionScenario?.score_model_subjects?.length > 0 && (
             <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: '.45rem' }}>
               Score context averages {retentionScenario.score_model_subjects.length} trained subject model{retentionScenario.score_model_subjects.length === 1 ? '' : 's'}.
@@ -368,10 +376,10 @@ export default function SimulatorPage() {
         </section>
 
         {/* Controls + Next-Quiz Score Forecast */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '1.25rem', alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(290px, 100%), 1fr))', gap: '1.25rem', alignItems: 'start' }}>
           <section className="glass-panel" style={{ padding: '1.5rem' }}>
-            <label className="label-sm">Subject</label>
-            <select className="ghost-select" value={subject} onChange={e => setSubject(e.target.value)}>
+            <label className="label-sm" htmlFor="sim-subject">Subject</label>
+            <select id="sim-subject" className="ghost-select" value={subject} onChange={e => setSubject(e.target.value)}>
               <option value="">Choose a classified subject</option>
               {subjects.map(s => <option key={s} value={s}>{s}</option>)}
             </select>
@@ -382,10 +390,10 @@ export default function SimulatorPage() {
                 <input type="range" min=".5" max="5" step=".5" value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
               <label>Quiz difficulty: {difficulty}/5
                 <input type="range" min="1" max="5" step="1" value={difficulty} onChange={e => setDifficulty(Number(e.target.value))} /></label>
-              <label>Scenario commute duration (minutes)
+              <label>Scenario one-way commute (minutes)
                 <input className="ghost-input" type="number" min="0" max="600" step="5" value={commuteDuration}
                   placeholder="No recorded commute" onChange={e => setCommuteDuration(e.target.value)} />
-                <small style={{ color: 'var(--text-muted)' }}>Starts from the latest saved commute when available. This changes the what-if only.</small>
+                <small style={{ color: 'var(--text-muted)' }}>Starts from the latest saved trip when available. Counted twice per day (there and back). This changes the what-if only.</small>
               </label>
             </div>
           </section>
@@ -435,6 +443,12 @@ export default function SimulatorPage() {
             {result?.status === 'insufficient_data' && (
               <p style={{ color: 'var(--on-surface-variant)' }}>
                 {result.message} ({result.training_samples}/{result.minimum_samples})
+              </p>
+            )}
+
+            {result?.status === 'model_error' && (
+              <p role="alert" style={{ color: '#fbbf24' }}>
+                {result.message} No forecast was saved; it will retry on your next request.
               </p>
             )}
 
@@ -589,8 +603,8 @@ export default function SimulatorPage() {
           )}
 
           {!delayedLoading && delayedResult?.status === 'delayed_retention_model' && delayedScore != null && (
-            <div style={{ display: 'grid', gap: '1.1rem' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.9rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1.1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(210px, 100%), 1fr))', gap: '0.9rem' }}>
                 <div style={{ padding: '1rem', borderRadius: 10, background: 'rgba(191,205,143,0.08)', border: '1px solid rgba(219,233,169,0.22)' }}>
                   <span className="label-sm">Forecast at Day {delayDays}</span>
                   <div style={{ fontSize: '2rem', fontWeight: 700, color: 'var(--secondary-fixed)', marginTop: '0.3rem', lineHeight: 1.1 }}>
@@ -630,7 +644,7 @@ export default function SimulatorPage() {
               {delayedResult.interval_curve?.length > 0 && (
                 <div>
                   <span className="label-sm" style={{ marginBottom: '0.45rem' }}>RETENTION CURVE ACROSS DELAY INTERVALS</span>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.6rem' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(120px, 100%), 1fr))', gap: '0.6rem' }}>
                     {delayedResult.interval_curve.map(pt => (
                       <button
                         key={pt.interval_days}

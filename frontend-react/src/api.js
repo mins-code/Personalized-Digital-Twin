@@ -26,7 +26,7 @@ export const getCurrentUser = () => api.get('/api/me');
 
 /* ── Dashboard & Context ────────────────────────────────── */
 export const getDashboardStats = (params = {}) => api.get('/api/dashboard-stats', { params });
-export const getDashboardMeta = () => api.get('/api/dashboard-meta');
+export const getDashboardMeta = (params = {}) => api.get('/api/dashboard-meta', { params });
 export const getQuizHistory = (params = {}) => api.get('/api/quiz-history', { params });
 export const getModelStatus = (params = {}) => api.get('/api/model-status', { params });
 
@@ -75,6 +75,12 @@ export const getCommuteLocations = () => api.get('/api/commute/locations');
 export const saveCommuteLocations = (data) => api.post('/api/commute/locations', data);
 export const estimateCommuteRoute = (data) => api.post('/api/commute/estimate', data);
 export const sendCommuteEvent = (data) => api.post('/api/commute/event', data);
+
+/* ── Wearable Health Sync ───────────────────────────────── */
+export const getHealthStatus = () => api.get('/api/health/status');
+export const connectHealth = (provider) => api.post('/api/health/connect', { provider });
+export const syncHealth = (days = 14) => api.post('/api/health/sync', { days });
+export const disconnectHealth = (deleteImported = true) => api.post('/api/health/disconnect', { delete_imported: deleteImported });
 
 /* ── In-App Study Sessions ──────────────────────────────── */
 export const getStudySessions = () => api.get('/api/study-sessions');
