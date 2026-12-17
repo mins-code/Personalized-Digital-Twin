@@ -57,3 +57,12 @@ def test_dashboard_future_date_view(auth_client):
     assert {w["date"] for w in tomorrow_view["recommended_windows"]} == {tomorrow}
     assert auth_client.get("/api/dashboard-meta?date=2000-01-01").status_code == 400
     assert auth_client.get("/api/dashboard-meta?date=soon").status_code == 400
+
+
+def test_manual_class_overlap_is_rejected(auth_client):
+    base = {'title': 'OS lecture', 'event_type': 'class', 'day_of_week': 0, 'start_time': '09:00', 'end_time': '12:00'}
+    assert auth_client.post('/api/academic-events', json=base).status_code == 200
+    clash = auth_client.post('/api/academic-events', json={**base, 'title': 'Lab', 'start_time': '10:00', 'end_time': '11:00'})
+    assert clash.status_code == 400 and clash.get_json()['issues'][0]['type'] == 'overlap'
+    later = auth_client.post('/api/academic-events', json={**base, 'title': 'Lab', 'start_time': '12:00', 'end_time': '13:00'})
+    assert later.status_code == 200

@@ -1,4 +1,5 @@
 """Gemini-backed RAG helpers for CogniSync study material."""
+import io
 import json
 import hashlib
 import os
@@ -21,8 +22,12 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 _VECTOR_LOCK = threading.RLock()
 _CHROMA_COLLECTION = None
+_OCR_LOCK = threading.Lock()
+_RAPIDOCR_ENGINE = None
+_RAPIDOCR_UNAVAILABLE = False
 MAX_PDF_PAGES = 50
 _PDF_READ_ERRORS = (OSError, RuntimeError) + ((fitz.FileDataError,) if fitz else ())
+MAX_OCR_PAGES = 20
 
 
 class GeminiConfigurationError(RuntimeError):
@@ -71,7 +76,73 @@ def _generate_json(prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
         raise GeminiGenerationError(f"Gemini request failed: {exc}") from exc
 
 
-def extract_text_from_pdf(pdf_path: str, max_pages: int = 50) -> str:
+def _get_rapidocr_engine():
+    """Lazily initialize RapidOCR (ONNX) so startup stays fast and optional."""
+    global _RAPIDOCR_ENGINE, _RAPIDOCR_UNAVAILABLE
+    if _RAPIDOCR_ENGINE is not None:
+        return _RAPIDOCR_ENGINE
+    if _RAPIDOCR_UNAVAILABLE:
+        return None
+    with _OCR_LOCK:
+        if _RAPIDOCR_ENGINE is not None:
+            return _RAPIDOCR_ENGINE
+        if _RAPIDOCR_UNAVAILABLE:
+            return None
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _RAPIDOCR_ENGINE = RapidOCR()
+        except Exception:
+            _RAPIDOCR_UNAVAILABLE = True
+            return None
+    return _RAPIDOCR_ENGINE
+
+
+def ocr_available() -> bool:
+    """Return True if a local OCR engine (rapidocr-onnxruntime or pytesseract) can be imported."""
+    if _get_rapidocr_engine() is not None:
+        return True
+    try:
+        import pytesseract  # noqa: F401
+        from PIL import Image  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _run_ocr_on_image_bytes(image_bytes: bytes) -> str:
+    """Run local OCR on PNG/image bytes using RapidOCR with pytesseract fallback."""
+    if not image_bytes:
+        return ""
+    engine = _get_rapidocr_engine()
+    if engine is not None:
+        try:
+            result, _ = engine(image_bytes)
+            if not result:
+                return ""
+            lines = [str(item[1]).strip() for item in result if len(item) >= 2 and str(item[1]).strip()]
+            return "\n".join(lines)
+        except Exception:
+            return ""
+    try:
+        import pytesseract
+        from PIL import Image
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            return (pytesseract.image_to_string(img) or "").strip()
+    except Exception:
+        return ""
+
+
+def _ocr_pdf_page(page, dpi: int = 200) -> str:
+    """Render an image-only PDF page with PyMuPDF and extract text via OCR."""
+    try:
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        return _run_ocr_on_image_bytes(pix.tobytes("png"))
+    except Exception:
+        return ""
+
+
+def extract_text_from_pdf(pdf_path: str, max_pages: int = MAX_PDF_PAGES,
+                          max_ocr_pages: int = MAX_OCR_PAGES) -> str:
     if not os.path.exists(pdf_path):
         return ""
     if fitz is None:
@@ -79,15 +150,25 @@ def extract_text_from_pdf(pdf_path: str, max_pages: int = 50) -> str:
             "PDF reading is unavailable because Windows blocked PyMuPDF's native component. "
             "Ask your administrator to allow the installed PyMuPDF package, then restart CogniSync."
         )
+    pages_text: List[str] = []
+    ocr_attempted = 0
     try:
         with fitz.open(pdf_path) as doc:
-            return "\n".join(page.get_text("text") for page in doc[:max_pages])
+            for page in doc[:max_pages]:
+                text = (page.get_text("text") or "").strip()
+                if not text and ocr_attempted < max_ocr_pages:
+                    ocr_attempted += 1
+                    text = (_ocr_pdf_page(page) or "").strip()
+                if text:
+                    pages_text.append(text)
     except _PDF_READ_ERRORS:
         return ""
+    return "\n".join(pages_text)
 
 
-def extract_pdf_chunks(pdf_path: str, max_pages: int = MAX_PDF_PAGES) -> List[Dict[str, Any]]:
-    """Extract and chunk a PDF while retaining page references for retrieval."""
+def extract_pdf_chunks(pdf_path: str, max_pages: int = MAX_PDF_PAGES,
+                       max_ocr_pages: int = MAX_OCR_PAGES) -> List[Dict[str, Any]]:
+    """Extract and chunk a PDF while retaining page references and OCR provenance."""
     if not os.path.exists(pdf_path):
         return []
     if fitz is None:
@@ -96,11 +177,24 @@ def extract_pdf_chunks(pdf_path: str, max_pages: int = MAX_PDF_PAGES) -> List[Di
             "Ask your administrator to allow the installed PyMuPDF package, then restart CogniSync."
         )
     chunks: List[Dict[str, Any]] = []
+    ocr_attempted = 0
     try:
         with fitz.open(pdf_path) as doc:
             for page_number, page in enumerate(doc[:max_pages], start=1):
-                for piece in chunk_text(page.get_text("text")):
-                    chunks.append({"text": piece, "page_number": page_number, "chunk_index": len(chunks)})
+                raw_text = (page.get_text("text") or "").strip()
+                ocr_used = False
+                if not raw_text and ocr_attempted < max_ocr_pages:
+                    ocr_attempted += 1
+                    raw_text = (_ocr_pdf_page(page) or "").strip()
+                    if raw_text:
+                        ocr_used = True
+                for piece in chunk_text(raw_text):
+                    chunks.append({
+                        "text": piece,
+                        "page_number": page_number,
+                        "chunk_index": len(chunks),
+                        "ocr_used": ocr_used,
+                    })
     except _PDF_READ_ERRORS:
         return []
     return chunks
@@ -170,7 +264,8 @@ def index_document(user_id: int, filename: str, subject: str, chunks: List[Dict[
             f"Gemini returned an embedding with the wrong size; expected {expected_dimensions} dimensions."
         )
     metadatas = [{"user_id": str(user_id), "filename": filename, "subject": subject,
-                  "page_number": int(item.get("page_number", 1)), "chunk_index": int(item["chunk_index"])}
+                  "page_number": int(item.get("page_number", 1)), "chunk_index": int(item["chunk_index"]),
+                  "ocr_used": bool(item.get("ocr_used", False))}
                  for item in chunks]
     with _VECTOR_LOCK:
         try:

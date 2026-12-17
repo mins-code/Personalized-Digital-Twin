@@ -43,6 +43,7 @@ def _delete_existing_demo_user(conn, student_id: str) -> None:
     tables = [
         "model_registry",
         "delayed_quiz_schedules",
+        "pending_tasks",
         "content_reports",
         "quiz_questions",
         "candidate_sessions",
@@ -607,6 +608,33 @@ def seed_demo_database(
                 ),
             )
 
+        # 8. 3 realistic pending tasks + 1 completed task (feeds Academic Workload)
+        pending_task_specs = [
+            # (title, subject, due_days_offset, effort_hours, status, completed_hours_ago)
+            ("Implement Dijkstra priority queue lab", "Algorithms", 2, 2.5, "pending", None),
+            ("Summarize dynamic programming recurrence proofs", "Algorithms", 4, 1.5, "pending", None),
+            ("Complete virtual memory page-table worksheet", "Operating Systems", 6, 2.0, "pending", None),
+            ("Review BFS/DFS complexity notes", "Algorithms", -1, 1.0, "completed", 18),
+        ]
+        for title, subj, due_offset, effort_hrs, status, completed_ago in pending_task_specs:
+            due_iso = (today + timedelta(days=due_offset)).isoformat()
+            created_iso = (now - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
+            completed_iso = (
+                (now - timedelta(hours=completed_ago)).strftime("%Y-%m-%d %H:%M:%S")
+                if status == "completed" and completed_ago is not None
+                else None
+            )
+            conn.execute(
+                """
+                INSERT INTO pending_tasks (
+                    user_id, title, subject, due_date, estimated_effort_hours,
+                    status, completed_at, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, title, subj, due_iso, effort_hrs, status, completed_iso, created_iso),
+            )
+
         conn.commit()
 
         summary = {
@@ -622,6 +650,8 @@ def seed_demo_database(
             "pending_score_predictions": 2,
             "commute_records": len(commute_specs) + len(weekday_return_specs),
             "health_records": len(health_rows),
+            "pending_tasks": sum(1 for item in pending_task_specs if item[4] == "pending"),
+            "completed_tasks": sum(1 for item in pending_task_specs if item[4] == "completed"),
             "subjects": ["Algorithms", "Operating Systems"],
             "synthetic": True,
         }
@@ -633,7 +663,8 @@ def seed_demo_database(
                 f"{summary['delayed_completed_attempts']} completed delayed quizzes, "
                 f"{summary['delayed_pending_schedules']} pending delayed schedules, "
                 f"{summary['resolved_score_predictions']} resolved + {summary['pending_score_predictions']} pending predictions, "
-                f"{summary['commute_records']} commute records, {summary['health_records']} health records."
+                f"{summary['commute_records']} commute records, {summary['health_records']} health records, "
+                f"{summary['pending_tasks']} pending + {summary['completed_tasks']} completed tasks."
             )
         return summary
     finally:

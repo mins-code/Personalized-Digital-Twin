@@ -8,8 +8,9 @@ so a snapshot never sees data from after the moment it describes.
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from models import FATIGUE_FEATURES, SCORE_FEATURES, calculate_workload_metrics, predict_wearable_fatigue
@@ -62,6 +63,53 @@ def load_academic_events(conn, user_id):
     return [dict(row) for row in rows]
 
 
+def load_pending_tasks(conn, user_id: int, as_of: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Return open student-supplied pending tasks as known at ``as_of`` (UTC).
+
+    Gracefully returns an empty list on legacy databases that do not yet have
+    the ``pending_tasks`` table. When ``as_of`` is given, excludes tasks created
+    after ``as_of`` and treats tasks completed strictly after ``as_of`` as open
+    at that point in time so historical snapshots have no future leakage.
+    """
+    try:
+        if as_of is None:
+            rows = conn.execute(
+                """
+                SELECT id, title, subject, due_date, estimated_effort_hours,
+                       status, completed_at, created_at
+                FROM pending_tasks
+                WHERE user_id = ? AND lower(COALESCE(status, 'pending')) != 'completed'
+                ORDER BY COALESCE(due_date, '9999-12-31') ASC, id ASC
+                """,
+                (user_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        rows = conn.execute(
+            """
+            SELECT id, title, subject, due_date, estimated_effort_hours,
+                   status, completed_at, created_at
+            FROM pending_tasks
+            WHERE user_id = ?
+              AND datetime(created_at) <= datetime(?)
+              AND (
+                  lower(COALESCE(status, 'pending')) != 'completed'
+                  OR (completed_at IS NOT NULL AND datetime(completed_at) > datetime(?))
+              )
+            ORDER BY COALESCE(due_date, '9999-12-31') ASC, id ASC
+            """,
+            (user_id, as_of, as_of),
+        ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["status"] = "pending"
+            out.append(item)
+        return out
+    except sqlite3.OperationalError:
+        return []
+
+
 def get_fatigue_estimate(conn, user_id, as_of: Optional[str] = None):
     """Fatigue from the latest health record in the HEALTH_MAX_AGE_DAYS before `as_of`; manual sleep fills duration only."""
     as_of = as_of or utc_now()
@@ -107,7 +155,12 @@ def build_score_context(conn, user_id: int, subject: str, *, as_of: Optional[str
     """
     as_of = as_of or utc_now()
     fatigue = get_fatigue_estimate(conn, user_id, as_of)
-    workload = calculate_workload_metrics(load_academic_events(conn, user_id), reference_date=as_of[:10])
+    pending_tasks = load_pending_tasks(conn, user_id, as_of=as_of)
+    workload = calculate_workload_metrics(
+        load_academic_events(conn, user_id),
+        reference_date=as_of[:10],
+        pending_tasks=pending_tasks,
+    )
     commute = conn.execute(
         "SELECT deviation_min, trip_date FROM commute_records "
         "WHERE user_id = ? AND datetime(created_at) <= datetime(?) AND COALESCE(is_confirmed, 1) = 1 "
@@ -150,6 +203,8 @@ def build_score_context(conn, user_id: int, subject: str, *, as_of: Optional[str
         "fatigue_record_date": fatigue.get("record_date"),
         "fatigue_sources": fatigue.get("feature_sources", []),
         "commute_trip_date": commute["trip_date"] if commute else None,
+        "pending_task_count": workload["confirmed_pending_task_count"],
+        "estimated_pending_effort_hours": workload["estimated_pending_effort_hours"],
         "missing": [name for name in SCORE_FEATURES if features[name] is None],
     }
     return features

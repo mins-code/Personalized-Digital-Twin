@@ -442,32 +442,7 @@ def _compute_feature_attributions(
     return attributions, method
 
 
-def predict_subject_score(
-    attempts: List[Dict[str, Any]],
-    scenario: Dict[str, Any],
-    calibration_bias: float = 0.0,
-    calibration_samples: int = 0,
-) -> Dict[str, Any]:
-    """Fit a chronological student-and-subject score model from linked quiz outcome rows.
-
-    Compares Ridge vs RandomForestRegressor (and XGBRegressor when installed and
-    n >= 15) via strictly chronological expanding-window evaluation alongside
-    last-score and subject/topic-mean baselines, computes an 80% conformal
-    prediction interval from out-of-sample chronological residuals, and returns
-    SHAP / exact linear feature attributions with a non-causal disclaimer.
-    """
-    model_info = {
-        "model": "Per-student, per-subject chronological score model",
-        "training_features": list(SCORE_FEATURES),
-        "required_features": list(SCORE_FEATURES[:3]),
-        "target": "observed quiz score (0-100)",
-        "retrain_policy": "Refit on each prediction request using all eligible linked attempts for this student and subject.",
-        "calibration_samples": calibration_samples,
-        "calibration_minimum": SCORE_CALIBRATION_MIN_SAMPLES,
-        "model_version": SCORE_MODEL_VERSION,
-        "feature_schema_version": SCORE_FEATURE_SCHEMA_VERSION,
-        "explainability_note": EXPLAINABILITY_NOTE,
-    }
+def _extract_valid_score_records(attempts: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     valid_records: List[Dict[str, Any]] = []
     for idx, attempt in enumerate(attempts or []):
         try:
@@ -488,21 +463,12 @@ def predict_subject_score(
                 })
         except (ValueError, TypeError):
             continue
+    return _order_chronologically(valid_records)
 
-    valid_records = _order_chronologically(valid_records)
+
+def _fit_score_model(valid_records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Chronologically evaluate Ridge / RF / XGB candidates and fit the winner on all rows."""
     n = len(valid_records)
-    if n < SCORE_MIN_SAMPLES:
-        return {
-            "status": "insufficient_data",
-            "score": None,
-            "training_samples": n,
-            "minimum_samples": SCORE_MIN_SAMPLES,
-            "samples_remaining": SCORE_MIN_SAMPLES - n,
-            "model_name": None,
-            **model_info,
-            "message": f"This subject needs {SCORE_MIN_SAMPLES - n} more linked quiz attempts before its model can train.",
-        }
-
     X = np.asarray(
         [[_to_float_or_nan(rec["snapshot"].get(k)) for k in SCORE_FEATURES] for rec in valid_records],
         dtype=float,
@@ -559,9 +525,9 @@ def predict_subject_score(
         "subject_mean": _regression_error_metrics(y_eval, subject_mean_preds),
     }
 
-    candidate_metrics: Dict[str, Dict[str, Any]] = {}
-    for name in candidate_names:
-        candidate_metrics[name] = _regression_error_metrics(y_eval, candidate_preds[name])
+    candidate_metrics: Dict[str, Dict[str, Any]] = {
+        name: _regression_error_metrics(y_eval, candidate_preds[name]) for name in candidate_names
+    }
 
     # Select best candidate by chronological MAE (tie-break on RMSE; prefer Ridge on ties).
     best_name = "Ridge"
@@ -581,10 +547,77 @@ def predict_subject_score(
             best_mae = c_mae
             best_rmse = c_rmse
 
+    model, best_hyperparams = _build_candidate_pipeline(best_name)
+    model.fit(X, y)
+    abs_residuals = [abs(yt - yp) for yt, yp in zip(y_eval, candidate_preds[best_name])]
+    evaluation_metrics = {
+        "mae": candidate_metrics[best_name]["mae"],
+        "rmse": candidate_metrics[best_name]["rmse"],
+        "eval_samples": len(eval_indices),
+        "candidates": candidate_metrics,
+    }
+    return {
+        "model": model,
+        "best_name": best_name,
+        "best_hyperparams": best_hyperparams,
+        "X": X,
+        "y": y,
+        "abs_residuals": abs_residuals,
+        "baseline_metrics": baseline_metrics,
+        "evaluation_metrics": evaluation_metrics,
+    }
+
+
+def predict_subject_score(
+    attempts: List[Dict[str, Any]],
+    scenario: Dict[str, Any],
+    calibration_bias: float = 0.0,
+    calibration_samples: int = 0,
+) -> Dict[str, Any]:
+    """Fit a chronological student-and-subject score model from linked quiz outcome rows.
+
+    Compares Ridge vs RandomForestRegressor (and XGBRegressor when installed and
+    n >= 15) via strictly chronological expanding-window evaluation alongside
+    last-score and subject/topic-mean baselines, computes an 80% conformal
+    prediction interval from out-of-sample chronological residuals, and returns
+    SHAP / exact linear feature attributions with a non-causal disclaimer.
+    """
+    model_info = {
+        "model": "Per-student, per-subject chronological score model",
+        "training_features": list(SCORE_FEATURES),
+        "required_features": list(SCORE_FEATURES[:3]),
+        "target": "observed quiz score (0-100)",
+        "retrain_policy": "Refit on each prediction request using all eligible linked attempts for this student and subject.",
+        "calibration_samples": calibration_samples,
+        "calibration_minimum": SCORE_CALIBRATION_MIN_SAMPLES,
+        "model_version": SCORE_MODEL_VERSION,
+        "feature_schema_version": SCORE_FEATURE_SCHEMA_VERSION,
+        "explainability_note": EXPLAINABILITY_NOTE,
+    }
+    valid_records = _extract_valid_score_records(attempts)
+    n = len(valid_records)
+    if n < SCORE_MIN_SAMPLES:
+        return {
+            "status": "insufficient_data",
+            "score": None,
+            "training_samples": n,
+            "minimum_samples": SCORE_MIN_SAMPLES,
+            "samples_remaining": SCORE_MIN_SAMPLES - n,
+            "model_name": None,
+            **model_info,
+            "message": f"This subject needs {SCORE_MIN_SAMPLES - n} more linked quiz attempts before its model can train.",
+        }
+
     x_scenario = np.asarray([[_to_float_or_nan(scenario.get(k)) for k in SCORE_FEATURES]], dtype=float)
     try:
-        model, best_hyperparams = _build_candidate_pipeline(best_name)
-        model.fit(X, y)
+        fitted = _fit_score_model(valid_records)
+        model = fitted["model"]
+        best_name = fitted["best_name"]
+        best_hyperparams = fitted["best_hyperparams"]
+        X = fitted["X"]
+        abs_residuals = fitted["abs_residuals"]
+        baseline_metrics = fitted["baseline_metrics"]
+        evaluation_metrics = fitted["evaluation_metrics"]
         raw_score = max(0.0, min(100.0, float(model.predict(x_scenario)[0])))
     except Exception as exc:
         # Nothing is persisted between requests, so a failed fit leaves no broken model behind;
@@ -595,15 +628,14 @@ def predict_subject_score(
             "training_samples": n,
             "minimum_samples": SCORE_MIN_SAMPLES,
             **model_info,
-            "model_name": best_name,
-            "baseline_metrics": baseline_metrics,
-            "message": f"The {best_name} score model could not be trained on this history: {exc}",
+            "model_name": "Ridge",
+            "baseline_metrics": {},
+            "message": f"The score model could not be trained on this history: {exc}",
         }
     applied_bias = float(calibration_bias) if calibration_samples >= SCORE_CALIBRATION_MIN_SAMPLES else 0.0
     score = max(0.0, min(100.0, raw_score + applied_bias))
 
     # 80% conformal prediction interval from chronological out-of-sample residuals.
-    abs_residuals = [abs(yt - yp) for yt, yp in zip(y_eval, candidate_preds[best_name])]
     prediction_interval = _conformal_prediction_interval(score, abs_residuals, coverage=0.80)
 
     # Feature attributions (SHAP when available, deterministic fallback otherwise).
@@ -625,12 +657,6 @@ def predict_subject_score(
         if valid_records[-1].get("created_at")
         else datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     )
-    evaluation_metrics = {
-        "mae": candidate_metrics[best_name]["mae"],
-        "rmse": candidate_metrics[best_name]["rmse"],
-        "eval_samples": len(eval_indices),
-        "candidates": candidate_metrics,
-    }
 
     return {
         "status": "personalized_subject_model",
@@ -834,9 +860,13 @@ def predict_delayed_retention(
     }
 
 
-def calculate_workload_metrics(events: List[Dict[str, Any]], reference_date=None,
-                               commute_duration_min=None) -> Dict[str, Any]:
-    """Transparent day/week workload features from confirmed schedule rows.
+def calculate_workload_metrics(
+    events: List[Dict[str, Any]],
+    reference_date=None,
+    commute_duration_min=None,
+    pending_tasks: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Transparent day/week workload features from confirmed schedule rows and optional student-supplied tasks.
 
     Weekly class time is counted only on its weekday and overlapping periods
     are unioned so parallel/duplicate rows do not inflate occupied time.
@@ -921,9 +951,45 @@ def calculate_workload_metrics(events: List[Dict[str, Any]], reference_date=None
     next_deadline_days = min(((day - today).days for day, _ in deadlines), default=None)
     event_load_7 = round(class_hours * 8 + len(exams7) * 20 + len(deadlines7) * 12, 1)
     event_load_14 = round(class_hours * 8 + len(exams14) * 16 + len(deadlines14) * 8, 1)
+    # Pending student-supplied tasks & optional effort-hour contribution (PRD §6.4).
+    confirmed_pending_task_count: Optional[int] = None
+    estimated_pending_effort_hours: Optional[float] = None
+    pending_tasks_points = 0.0
+    pending_tasks_source = 'none'
+    if pending_tasks is not None:
+        open_tasks = [
+            t for t in pending_tasks
+            if isinstance(t, dict) and str(t.get('status') or 'pending').strip().lower() != 'completed'
+        ]
+        confirmed_pending_task_count = len(open_tasks)
+        if open_tasks:
+            pending_tasks_source = 'student_supplied'
+            effort_values = []
+            for task in open_tasks:
+                raw_effort = task.get('estimated_effort_hours')
+                if raw_effort in (None, ''):
+                    continue
+                try:
+                    val = float(raw_effort)
+                    if math.isfinite(val) and val >= 0.0:
+                        effort_values.append(val)
+                except (TypeError, ValueError):
+                    continue
+            if effort_values:
+                estimated_pending_effort_hours = round(sum(effort_values), 1)
+                pending_tasks_points = round(min(25.0, estimated_pending_effort_hours * 3.0), 1)
+            else:
+                estimated_pending_effort_hours = None
+                pending_tasks_points = round(min(15.0, len(open_tasks) * 3.0), 1)
+        else:
+            estimated_pending_effort_hours = 0.0
+            pending_tasks_points = 0.0
+            pending_tasks_source = 'none'
+
     # Configurable starting weights: class-hours 8 points/hour, assessment
-    # proximity 20 points within seven days, deadline 12 points within seven days.
-    workload_score = min(100.0, class_hours * 8 + len(exams7) * 20 + len(deadlines7) * 12)
+    # proximity 20 points within seven days, deadline 12 points within seven days,
+    # plus optional student-supplied pending task effort (3 pts/hr up to 25, or 3 pts/task up to 15).
+    workload_score = min(100.0, class_hours * 8 + len(exams7) * 20 + len(deadlines7) * 12 + pending_tasks_points)
     commute_hours = None
     if commute_duration_min is not None:
         try:
@@ -949,16 +1015,18 @@ def calculate_workload_metrics(events: List[Dict[str, Any]], reference_date=None
         'academic_event_count_day': len(unique_classes) + len(day_other_events),
         'academic_event_load_next_7d': event_load_7,
         'academic_event_load_next_14d': event_load_14,
-        'confirmed_pending_task_count': None,
-        'estimated_pending_effort_hours': None,
+        'confirmed_pending_task_count': confirmed_pending_task_count,
+        'estimated_pending_effort_hours': estimated_pending_effort_hours,
+        'pending_tasks_source': pending_tasks_source,
         'workload_score': round(workload_score, 1),
         'load_level': 'High' if workload_score > 60 else 'Moderate' if workload_score > 30 else 'Light',
         'workload_contributors': {
             'class_hours_points': round(class_hours * 8, 1),
             'exams_within_7d_points': len(exams7) * 20,
             'deadlines_within_7d_points': len(deadlines7) * 12,
+            'pending_tasks_points': round(pending_tasks_points, 1),
         },
-        'weight_policy': 'Design defaults: 8 points per scheduled class hour, 20 per exam/assessment within 7 days, 12 per deadline within 7 days; capped at 100. Not validated as fatigue or effectiveness effects.',
+        'weight_policy': 'Design defaults: 8 points per scheduled class hour, 20 per exam/assessment within 7 days, 12 per deadline within 7 days, and up to 25 points for student-supplied pending task effort (3 pts/hr, or 3 pts/task up to 15 when effort is omitted); capped at 100. Not validated as fatigue or effectiveness effects.',
         'source_status': 'confirmed_records' if confirmed else 'no_confirmed_schedule',
     }
 
@@ -1029,6 +1097,7 @@ def recommend_study_windows(
                 continue
             candidates.append({
                 'date': day.isoformat(),
+                'day_offset': offset,
                 'start_time': f"{hour:02d}:00",
                 'end_time': f"{(hour + 2):02d}:00",
                 'duration_hours': 2.0,
@@ -1036,6 +1105,171 @@ def recommend_study_windows(
                 'reason': f'No confirmed academic event{commute_note} overlaps this window',
             })
     return candidates
+
+
+def rank_study_windows(
+    windows: List[Dict[str, Any]],
+    attempts_by_subject: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    base_scenario: Optional[Dict[str, Any]] = None,
+    preferred_subject: Optional[str] = None,
+    calibration_by_subject: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Rank candidate free study windows using a student's fitted score model (PRD §6.11).
+
+    Refits the winning per-student subject model ONCE per call for speed, scores
+    each candidate window's hour with optional subject bias calibration, attaches
+    80% conformal prediction intervals and ranking metadata, and sorts descending
+    by ``predicted_score`` (breaking ties by earliest day and start time).
+
+    When no subject meets ``SCORE_MIN_SAMPLES`` eligible linked attempts, returns
+    windows in their original chronological order with ``ranking_mode='availability_fallback'``.
+    """
+    if not windows:
+        return []
+
+    def _fallback() -> List[Dict[str, Any]]:
+        out = []
+        for idx, win in enumerate(windows):
+            item = dict(win)
+            item.setdefault('day_offset', 0)
+            item['predicted_score'] = None
+            item['prediction_interval'] = None
+            item['ranking_mode'] = 'availability_fallback'
+            item['ranked_subject'] = None
+            item['model_name'] = None
+            item['ranking_note'] = (
+                f'Schedule availability order only (needs at least {SCORE_MIN_SAMPLES} '
+                'linked quiz attempts in a subject for model ranking).'
+            )
+            out.append(item)
+        return out
+
+    eligible_map: Dict[str, List[Dict[str, Any]]] = {}
+    for subj, raw_attempts in (attempts_by_subject or {}).items():
+        subj_clean = str(subj or '').strip()
+        if not subj_clean:
+            continue
+        valid = _extract_valid_score_records(raw_attempts)
+        if len(valid) >= SCORE_MIN_SAMPLES:
+            eligible_map[subj_clean] = valid
+
+    if not eligible_map:
+        return _fallback()
+
+    selected_subject: Optional[str] = None
+    if preferred_subject:
+        pref_cf = str(preferred_subject).strip().casefold()
+        for subj in eligible_map:
+            if subj.casefold() == pref_cf:
+                selected_subject = subj
+                break
+    if selected_subject is None:
+        selected_subject = sorted(
+            eligible_map.keys(),
+            key=lambda s: (-len(eligible_map[s]), s.casefold()),
+        )[0]
+
+    target_records = eligible_map[selected_subject]
+    try:
+        fitted = _fit_score_model(target_records)
+    except Exception:
+        return _fallback()
+
+    model = fitted['model']
+    best_name = fitted['best_name']
+    abs_residuals = fitted['abs_residuals']
+
+    # Resolve optional subject calibration bias (accepts tuple (bias, samples) or dict).
+    cal_bias = 0.0
+    cal_samples = 0
+    if calibration_by_subject:
+        cal_entry = calibration_by_subject.get(selected_subject)
+        if cal_entry is None:
+            for key, val in calibration_by_subject.items():
+                if str(key).strip().casefold() == selected_subject.casefold():
+                    cal_entry = val
+                    break
+        if isinstance(cal_entry, (tuple, list)) and len(cal_entry) >= 2:
+            try:
+                cal_bias = float(cal_entry[0] or 0.0)
+                cal_samples = int(cal_entry[1] or 0)
+            except (TypeError, ValueError):
+                cal_bias, cal_samples = 0.0, 0
+        elif isinstance(cal_entry, dict):
+            try:
+                cal_bias = float(cal_entry.get('calibration_bias', cal_entry.get('bias', 0.0)) or 0.0)
+                cal_samples = int(cal_entry.get('calibration_samples', cal_entry.get('samples', 0)) or 0)
+            except (TypeError, ValueError):
+                cal_bias, cal_samples = 0.0, 0
+
+    applied_bias = cal_bias if cal_samples >= SCORE_CALIBRATION_MIN_SAMPLES else 0.0
+
+    # Build base scenario with sensible defaults if caller left optional keys unset.
+    scenario_template = dict(base_scenario or {})
+    if scenario_template.get('subject_difficulty') in (None, ''):
+        scenario_template['subject_difficulty'] = 3.0
+    if scenario_template.get('prior_subject_score') in (None, ''):
+        scenario_template['prior_subject_score'] = round(
+            float(np.mean([rec['score'] for rec in target_records])), 2
+        )
+
+    feature_rows = []
+    parsed_meta = []
+    min_date_str = min((str(w.get('date') or '') for w in windows), default='')
+    for idx, win in enumerate(windows):
+        start_str = str(win.get('start_time') or '12:00')
+        try:
+            study_hour = int(start_str.split(':')[0])
+        except (TypeError, ValueError):
+            study_hour = 12
+        dur_hrs = win.get('duration_hours')
+        if dur_hrs in (None, ''):
+            dur_hrs = scenario_template.get('study_duration_hrs') or 2.0
+        cand = dict(scenario_template)
+        cand['study_hour'] = study_hour
+        cand['study_duration_hrs'] = float(dur_hrs)
+        feature_rows.append([_to_float_or_nan(cand.get(k)) for k in SCORE_FEATURES])
+
+        day_offset = win.get('day_offset')
+        if day_offset is None:
+            try:
+                day_offset = (date.fromisoformat(str(win['date'])[:10]) - date.fromisoformat(min_date_str[:10])).days
+            except Exception:
+                day_offset = 0
+        parsed_meta.append((idx, int(day_offset), start_str))
+
+    try:
+        raw_preds = model.predict(np.asarray(feature_rows, dtype=float))
+    except Exception:
+        return _fallback()
+
+    ranked: List[Dict[str, Any]] = []
+    for win, raw_val, (_, day_offset, start_str) in zip(windows, raw_preds, parsed_meta):
+        score = round(max(0.0, min(100.0, float(raw_val) + applied_bias)), 1)
+        interval = _conformal_prediction_interval(score, abs_residuals, coverage=0.80)
+        orig_reason = str(win.get('reason') or 'No confirmed academic event overlaps this window')
+        item = dict(win)
+        item['day_offset'] = day_offset
+        item['predicted_score'] = score
+        item['prediction_interval'] = {
+            'low': interval['low'],
+            'high': interval['high'],
+            'coverage': interval['coverage'],
+            'half_width': interval['half_width'],
+        }
+        item['ranking_mode'] = 'model_ranked'
+        item['ranked_subject'] = selected_subject
+        item['model_name'] = best_name
+        item['training_samples'] = len(target_records)
+        item['reason'] = f"Estimated {score:.1f}% for {selected_subject} at {start_str} · {orig_reason}"
+        item['ranking_note'] = (
+            'Model-based estimate from your historical study and quiz patterns; '
+            'reflects associations, not causal proof.'
+        )
+        ranked.append(item)
+
+    ranked.sort(key=lambda w: (-w['predicted_score'], w['day_offset'], str(w.get('date') or ''), str(w.get('start_time') or '')))
+    return ranked
 
 
 def predict_retention_context_aware(

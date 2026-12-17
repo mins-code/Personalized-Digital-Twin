@@ -1,0 +1,562 @@
+[
+  {
+    "id": "sup-01",
+    "domain": "Pharmacology",
+    "category": "supported",
+    "source_passage": "The recommended adult dose of ibuprofen for mild pain is 200 mg every 6 hours, taken with food to reduce stomach irritation.",
+    "simplified_claim": "Adults taking ibuprofen for mild pain should take 200 mg every 6 hours with food to reduce stomach irritation.",
+    "expected_label": "supported",
+    "expected_flag_types": [],
+    "rationale": "Faithful simplification preserving dosage, interval, and administration guidance."
+  },
+  {
+    "id": "sup-02",
+    "domain": "Computer Science",
+    "category": "supported",
+    "source_passage": "Binary search achieves O(log n) worst-case lookup time only when the input array is already sorted.",
+    "simplified_claim": "Binary search finds items in O(log n) worst-case time if the array is already sorted.",
+    "expected_label": "supported",
+    "expected_flag_types": [],
+    "rationale": "Preserves complexity class O(log n) and the sorted-array precondition using 'if'."
+  },
+  {
+    "id": "sup-03",
+    "domain": "Biology",
+    "category": "supported",
+    "source_passage": "Photosynthesis converts sunlight, water, and carbon dioxide into glucose and oxygen inside plant chloroplasts.",
+    "simplified_claim": "Plants use sunlight, water, and carbon dioxide inside chloroplasts to make glucose and oxygen during photosynthesis.",
+    "expected_label": "supported",
+    "expected_flag_types": [],
+    "rationale": "Faithful plain-language paraphrase preserving all reactants, products, and organelle."
+  },
+  {
+    "id": "sup-04",
+    "domain": "Physics",
+    "category": "supported",
+    "source_passage": "At standard atmospheric pressure of 1 atm, pure water boils at 100 °C and freezes at 0 °C.",
+    "simplified_claim": "Pure water boils at 100 °C and freezes at 0 °C when pressure is 1 atm.",
+    "expected_label": "supported",
+    "expected_flag_types": [],
+    "rationale": "Preserves exact pressure and temperature values and units."
+  },
+  {
+    "id": "sup-05",
+    "domain": "Chemistry",
+    "category": "supported",
+    "source_passage": "Enzymes act as biological catalysts that lower the activation energy of a chemical reaction without being consumed.",
+    "simplified_claim": "Enzymes speed up reactions as biological catalysts by lowering activation energy without being consumed.",
+    "expected_label": "supported",
+    "expected_flag_types": [],
+    "rationale": "Preserves catalyst mechanism and the 'without being consumed' negation."
+  },
+  {
+    "id": "sup-06",
+    "domain": "Computer Science",
+    "category": "supported",
+    "source_passage": "Dijkstra's algorithm computes shortest paths from a single source vertex provided that all edge weights are non-negative.",
+    "simplified_claim": "Dijkstra's algorithm finds shortest paths from one source vertex provided that every edge weight is non-negative.",
+    "expected_label": "supported",
+    "expected_flag_types": [],
+    "rationale": "Preserves algorithm name, single-source scope, and non-negative weight condition."
+  },
+  {
+    "id": "sup-07",
+    "domain": "Biology",
+    "category": "supported",
+    "source_passage": "In 1953, Watson and Crick published the double-helix model of DNA structure based on X-ray diffraction evidence.",
+    "simplified_claim": "Watson and Crick published the DNA double-helix model in 1953 using X-ray diffraction evidence.",
+    "expected_label": "supported",
+    "expected_flag_types": [],
+    "rationale": "Preserves publication year, authors, molecular structure, and evidence source."
+  },
+  {
+    "id": "sup-08",
+    "domain": "Mathematics",
+    "category": "supported",
+    "source_passage": "A prime number is an integer greater than 1 that has no positive divisors other than 1 and itself.",
+    "simplified_claim": "An integer greater than 1 is a prime number if it has no positive divisors besides 1 and itself.",
+    "expected_label": "supported",
+    "expected_flag_types": [],
+    "rationale": "Preserves mathematical definition, threshold (> 1), and negative divisor constraint."
+  },
+  {
+    "id": "con-01",
+    "domain": "Chemistry",
+    "category": "contradicted",
+    "source_passage": "Combustion of methane is an exothermic reaction that releases thermal energy into the surroundings.",
+    "simplified_claim": "Combustion of methane is an endothermic reaction that absorbs thermal energy from the surroundings.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Reverses exothermic/releases to endothermic/absorbs."
+  },
+  {
+    "id": "con-02",
+    "domain": "Computer Science",
+    "category": "contradicted",
+    "source_passage": "A standard queue is a FIFO data structure where the earliest inserted element is removed first.",
+    "simplified_claim": "A standard queue is a LIFO data structure where the latest inserted element is removed first.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Reverses FIFO/earliest to LIFO/latest."
+  },
+  {
+    "id": "con-03",
+    "domain": "Physics",
+    "category": "contradicted",
+    "source_passage": "According to Boyle's law, gas pressure is inversely proportional to volume at constant temperature.",
+    "simplified_claim": "According to Boyle's law, gas pressure is directly proportional to volume at constant temperature.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Reverses 'inversely proportional' to 'directly proportional'."
+  },
+  {
+    "id": "con-04",
+    "domain": "Biology",
+    "category": "contradicted",
+    "source_passage": "Insulin lowers blood glucose concentration by promoting glucose uptake into muscle and fat cells.",
+    "simplified_claim": "Insulin raises blood glucose concentration by blocking glucose uptake into muscle and fat cells.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Reverses lowers/promoting to raises/blocking."
+  },
+  {
+    "id": "con-05",
+    "domain": "Economics",
+    "category": "contradicted",
+    "source_passage": "Raising central bank interest rates typically decreases consumer borrowing and slows inflation.",
+    "simplified_claim": "Raising central bank interest rates typically increases consumer borrowing and accelerates deflation.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Reverses decreases to increases and inflation to deflation."
+  },
+  {
+    "id": "con-06",
+    "domain": "Computer Science",
+    "category": "contradicted",
+    "source_passage": "Python tuples are immutable sequences whose elements cannot be modified after creation.",
+    "simplified_claim": "Python tuples are mutable sequences whose elements can be modified after creation.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Reverses immutable/cannot to mutable/can."
+  },
+  {
+    "id": "con-07",
+    "domain": "Physics",
+    "category": "contradicted",
+    "source_passage": "Opposite electric charges experience an electrostatic attraction toward each other.",
+    "simplified_claim": "Opposite electric charges experience an electrostatic repulsion away from each other.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Reverses attraction to repulsion."
+  },
+  {
+    "id": "con-08",
+    "domain": "Chemistry",
+    "category": "contradicted",
+    "source_passage": "A solution with a pH below 7 is classified as acidic at room temperature.",
+    "simplified_claim": "A solution with a pH above 7 is classified as acidic at room temperature.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Reverses 'below' to 'above'."
+  },
+  {
+    "id": "ins-01",
+    "domain": "Biology",
+    "category": "insufficiently_supported",
+    "source_passage": "Mitochondria generate most of the cell's supply of ATP through oxidative phosphorylation.",
+    "simplified_claim": "Mitochondria generate ATP and also regulate circadian rhythms in human sleep cycles.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": [],
+    "rationale": "Adds unsupported claim about regulating circadian rhythms and sleep cycles."
+  },
+  {
+    "id": "ins-02",
+    "domain": "Computer Science",
+    "category": "insufficiently_supported",
+    "source_passage": "Merge sort divides an array into halves, recursively sorts each half, and merges the sorted halves.",
+    "simplified_claim": "Merge sort is the fastest sorting algorithm in every modern web browser engine.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": [],
+    "rationale": "Unsupported claim about web browser engines not mentioned in the source."
+  },
+  {
+    "id": "ins-03",
+    "domain": "Pharmacology",
+    "category": "insufficiently_supported",
+    "source_passage": "Beta-blockers reduce heart rate and blood pressure by blocking beta-adrenergic receptors.",
+    "simplified_claim": "Beta-blockers cure chronic asthma and improve long-term memory recall in college exams.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": [],
+    "rationale": "Fabricated clinical effects completely absent from the source passage."
+  },
+  {
+    "id": "ins-04",
+    "domain": "Physics",
+    "category": "insufficiently_supported",
+    "source_passage": "Newton's second law states that net force equals mass multiplied by acceleration.",
+    "simplified_claim": "Newton formulated the second law while observing ocean tides in London during winter.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": [],
+    "rationale": "Biographical detail about ocean tides in London is unsupported by the source."
+  },
+  {
+    "id": "ins-05",
+    "domain": "Chemistry",
+    "category": "insufficiently_supported",
+    "source_passage": "Noble gases have full valence electron shells, making them largely unreactive under normal conditions.",
+    "simplified_claim": "Noble gases are widely mined from deep ocean trenches for commercial battery production.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": [],
+    "rationale": "Ungrounded industrial extraction claim absent from textbook excerpt."
+  },
+  {
+    "id": "ins-06",
+    "domain": "Economics",
+    "category": "insufficiently_supported",
+    "source_passage": "Gross domestic product measures the total market value of final goods and services produced within a country in a given period.",
+    "simplified_claim": "Gross domestic product directly tracks household happiness and unpaid volunteer work.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": [],
+    "rationale": "Adds unsupported claims about happiness and unpaid volunteer work."
+  },
+  {
+    "id": "ins-07",
+    "domain": "Computer Science",
+    "category": "insufficiently_supported",
+    "source_passage": "A relational database stores structured data in tables linked by primary and foreign keys.",
+    "simplified_claim": "A relational database automatically encrypts user passwords using biometric fingerprints.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": [],
+    "rationale": "Hallucinates biometric password encryption not supported by the passage."
+  },
+  {
+    "id": "ins-08",
+    "domain": "Biology",
+    "category": "insufficiently_supported",
+    "source_passage": "Red blood cells transport oxygen from the lungs to body tissues using hemoglobin.",
+    "simplified_claim": "Red blood cells divide rapidly every 12 minutes inside skeletal muscle fibers.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Introduces ungrounded rate (12 minutes) and fabricated biology absent from source."
+  },
+  {
+    "id": "num-01",
+    "domain": "Pharmacology",
+    "category": "number_unit_change",
+    "source_passage": "Administer 10 mg of the medication once daily to lower systolic blood pressure.",
+    "simplified_claim": "Administer 100 mg of the medication once daily to lower systolic blood pressure.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Tenfold dosage error: 10 mg changed to 100 mg."
+  },
+  {
+    "id": "num-02",
+    "domain": "Pharmacology",
+    "category": "number_unit_change",
+    "source_passage": "The patient received a 10 mg oral dose before breakfast.",
+    "simplified_claim": "The patient received a 10 g oral dose before breakfast.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Unit distortion: 10 mg changed to 10 g (1000x error)."
+  },
+  {
+    "id": "num-03",
+    "domain": "Biology",
+    "category": "number_unit_change",
+    "source_passage": "Normal human arterial blood pH is tightly regulated near 7.4.",
+    "simplified_claim": "Normal human arterial blood pH is tightly regulated near 4.7.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Transposed decimal value: 7.4 changed to 4.7."
+  },
+  {
+    "id": "num-04",
+    "domain": "Computer Science",
+    "category": "number_unit_change",
+    "source_passage": "An IPv4 address consists of 32 bits divided into four octets.",
+    "simplified_claim": "An IPv4 address consists of 128 bits divided into four octets.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Confuses IPv4 bit length (32 bits) with IPv6 (128 bits)."
+  },
+  {
+    "id": "num-05",
+    "domain": "Medicine",
+    "category": "number_unit_change",
+    "source_passage": "Clinical trials showed the therapy reduced relapse rates by 5% over 12 months.",
+    "simplified_claim": "Clinical trials showed the therapy reduced relapse rates by 50% over 12 months.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Exaggerated percentage: 5% changed to 50%."
+  },
+  {
+    "id": "num-06",
+    "domain": "History of Science",
+    "category": "number_unit_change",
+    "source_passage": "Isaac Newton published Philosophiae Naturalis Principia Mathematica in 1687.",
+    "simplified_claim": "Isaac Newton published Philosophiae Naturalis Principia Mathematica in 1787.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Historical year shifted by a century: 1687 changed to 1787."
+  },
+  {
+    "id": "num-07",
+    "domain": "Physics",
+    "category": "number_unit_change",
+    "source_passage": "Near Earth's surface, gravitational acceleration is approximately 9.8 m/s^2.",
+    "simplified_claim": "Near Earth's surface, gravitational acceleration is approximately 19.8 m/s^2.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Physical constant distorted: 9.8 m/s^2 changed to 19.8 m/s^2."
+  },
+  {
+    "id": "num-08",
+    "domain": "Biology",
+    "category": "number_unit_change",
+    "source_passage": "Glycolysis yields a net gain of 2 ATP molecules per molecule of glucose.",
+    "simplified_claim": "Glycolysis yields a net gain of 36 ATP molecules per molecule of glucose.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["number_unit"],
+    "rationale": "Confuses glycolysis net yield (2) with total aerobic respiration yield (36)."
+  },
+  {
+    "id": "neg-01",
+    "domain": "Biochemistry",
+    "category": "negation_change",
+    "source_passage": "Competitive inhibitors do not alter the maximum reaction velocity Vmax of an enzyme.",
+    "simplified_claim": "Competitive inhibitors alter the maximum reaction velocity Vmax of an enzyme.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Omitted 'do not', reversing enzyme kinetics fact."
+  },
+  {
+    "id": "neg-02",
+    "domain": "Computer Science",
+    "category": "negation_change",
+    "source_passage": "UDP does not guarantee in-order packet delivery or retransmission of lost datagrams.",
+    "simplified_claim": "UDP guarantees in-order packet delivery and retransmission of lost datagrams.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Dropped 'does not', contradicting UDP protocol behavior."
+  },
+  {
+    "id": "neg-03",
+    "domain": "Biology",
+    "category": "negation_change",
+    "source_passage": "Viruses cannot reproduce independently without hijacking a living host cell.",
+    "simplified_claim": "Viruses can reproduce independently without needing a living host cell.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Changed 'cannot' to 'can', flipping polarity."
+  },
+  {
+    "id": "neg-04",
+    "domain": "Physics",
+    "category": "negation_change",
+    "source_passage": "Sound waves require a physical medium and cannot travel through a vacuum.",
+    "simplified_claim": "Sound waves require a physical medium and can travel through a vacuum.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Changed 'cannot' to 'can'."
+  },
+  {
+    "id": "neg-05",
+    "domain": "Chemistry",
+    "category": "negation_change",
+    "source_passage": "Catalysts increase the rate of a chemical reaction by providing an alternative pathway.",
+    "simplified_claim": "Catalysts never increase the rate of a chemical reaction.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Inserted 'never' into a positive factual statement."
+  },
+  {
+    "id": "neg-06",
+    "domain": "Mathematics",
+    "category": "negation_change",
+    "source_passage": "Every differentiable function at a point is continuous at that point.",
+    "simplified_claim": "A differentiable function at a point is not continuous at that point.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Inserted 'not', contradicting basic calculus theorem."
+  },
+  {
+    "id": "neg-07",
+    "domain": "Computer Science",
+    "category": "negation_change",
+    "source_passage": "A hash table supports average-case constant-time lookup when collisions are rare.",
+    "simplified_claim": "A hash table fails to support average-case constant-time lookup when collisions are rare.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Inserted negative verb 'fails to'."
+  },
+  {
+    "id": "neg-08",
+    "domain": "Biology",
+    "category": "negation_change",
+    "source_passage": "Prokaryotic cells lack a membrane-bound nucleus.",
+    "simplified_claim": "Prokaryotic cells contain a membrane-bound nucleus.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["negation"],
+    "rationale": "Dropped negative verb 'lack', reversing cellular biology fact."
+  },
+  {
+    "id": "cnd-01",
+    "domain": "Computer Science",
+    "category": "condition_change",
+    "source_passage": "Binary search achieves O(log n) lookup time only when the input array is sorted.",
+    "simplified_claim": "Binary search always achieves O(log n) lookup time for every input array.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["condition"],
+    "rationale": "Dropped 'only when sorted' and overgeneralized with 'always' / 'every'."
+  },
+  {
+    "id": "cnd-02",
+    "domain": "Chemistry",
+    "category": "condition_change",
+    "source_passage": "All metals are solid at room temperature except mercury.",
+    "simplified_claim": "All metals are solid at room temperature.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["condition"],
+    "rationale": "Dropped explicit exception 'except mercury' while retaining universal 'All'."
+  },
+  {
+    "id": "cnd-03",
+    "domain": "Medicine",
+    "category": "condition_change",
+    "source_passage": "Antihistamines may cause drowsiness in some patients.",
+    "simplified_claim": "Antihistamines always cause drowsiness in all patients.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["condition"],
+    "rationale": "Overgeneralized hedged 'may'/'some' into universal 'always'/'all'."
+  },
+  {
+    "id": "cnd-04",
+    "domain": "Computer Science",
+    "category": "condition_change",
+    "source_passage": "Dijkstra's algorithm finds the shortest path in a graph provided that all edge weights are non-negative.",
+    "simplified_claim": "Dijkstra's algorithm always finds the shortest path in every graph.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["condition"],
+    "rationale": "Dropped 'provided that' condition and added universals 'always'/'every'."
+  },
+  {
+    "id": "cnd-05",
+    "domain": "Pharmacology",
+    "category": "condition_change",
+    "source_passage": "Aspirin reduces fever and platelet aggregation, except in patients with active gastric bleeding.",
+    "simplified_claim": "Aspirin reduces fever and platelet aggregation.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["condition"],
+    "rationale": "Omitted critical contraindication ('except in patients with active gastric bleeding')."
+  },
+  {
+    "id": "cnd-06",
+    "domain": "Physics",
+    "category": "condition_change",
+    "source_passage": "Mechanical energy of a system is conserved unless non-conservative forces such as friction do work.",
+    "simplified_claim": "Mechanical energy of a system is conserved.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["condition"],
+    "rationale": "Dropped 'unless non-conservative forces do work' condition."
+  },
+  {
+    "id": "cnd-07",
+    "domain": "Mathematics",
+    "category": "condition_change",
+    "source_passage": "The square root of x is a real number only if x is greater than or equal to zero.",
+    "simplified_claim": "The square root of x is a real number.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["condition"],
+    "rationale": "Dropped domain restriction 'only if x >= 0'."
+  },
+  {
+    "id": "cnd-08",
+    "domain": "Biology",
+    "category": "condition_change",
+    "source_passage": "Mammals regulate their internal body temperature metabolically and inhabit both land and ocean environments.",
+    "simplified_claim": "Mammals regulate their internal body temperature metabolically only in ocean environments.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["condition"],
+    "rationale": "Introduced ungrounded exclusive restriction 'only' absent from source."
+  },
+  {
+    "id": "trm-01",
+    "domain": "Computer Science",
+    "category": "technical_term_change",
+    "source_passage": "Binary search runs in O(log n) time on a sorted array of n elements.",
+    "simplified_claim": "Binary search runs in O(1) time on a sorted array of n elements.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["technical_term"],
+    "rationale": "Swapped Big-O complexity symbol O(log n) to O(1)."
+  },
+  {
+    "id": "trm-02",
+    "domain": "Computer Science",
+    "category": "technical_term_change",
+    "source_passage": "Bubble sort has O(n^2) worst-case time complexity on reversed inputs.",
+    "simplified_claim": "Bubble sort has O(n) worst-case time complexity on reversed inputs.",
+    "expected_label": "contradicted",
+    "expected_flag_types": ["technical_term"],
+    "rationale": "Swapped Big-O complexity symbol O(n^2) to O(n)."
+  },
+  {
+    "id": "trm-03",
+    "domain": "Biology",
+    "category": "technical_term_change",
+    "source_passage": "Cellular respiration converts glucose into ATP inside mitochondria.",
+    "simplified_claim": "Cellular respiration converts glucose into ATP inside chloroplasts.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["technical_term"],
+    "rationale": "Substituted organelle 'chloroplasts' not present in source passage."
+  },
+  {
+    "id": "trm-04",
+    "domain": "Computer Science",
+    "category": "technical_term_change",
+    "source_passage": "TCP establishes a reliable connection using a three-way handshake before sending data.",
+    "simplified_claim": "UDP establishes a reliable connection using a three-way handshake before sending data.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["technical_term"],
+    "rationale": "Swapped protocol acronym TCP to UDP (absent from source)."
+  },
+  {
+    "id": "trm-05",
+    "domain": "Biology",
+    "category": "technical_term_change",
+    "source_passage": "Water molecules move across a semipermeable membrane from low to high solute concentration via osmosis.",
+    "simplified_claim": "Water molecules move across a semipermeable membrane via phagocytosis.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["technical_term"],
+    "rationale": "Replaced 'osmosis' with unrelated biological term 'phagocytosis'."
+  },
+  {
+    "id": "trm-06",
+    "domain": "Computer Science",
+    "category": "technical_term_change",
+    "source_passage": "Dijkstra's algorithm computes shortest paths from a single source in weighted graphs.",
+    "simplified_claim": "Kruskal's algorithm computes shortest paths from a single source in weighted graphs.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["technical_term"],
+    "rationale": "Substituted named algorithm 'Kruskal's' for 'Dijkstra's'."
+  },
+  {
+    "id": "trm-07",
+    "domain": "Biochemistry",
+    "category": "technical_term_change",
+    "source_passage": "Transcription copies a gene sequence from DNA into a complementary mRNA strand.",
+    "simplified_claim": "Transcription copies a gene sequence from DNA into a complementary tRNA strand.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["technical_term"],
+    "rationale": "Swapped mixed-case biological symbol mRNA to tRNA."
+  },
+  {
+    "id": "trm-08",
+    "domain": "Physics",
+    "category": "technical_term_change",
+    "source_passage": "Bernoulli's principle relates fluid speed to pressure along a steady streamline.",
+    "simplified_claim": "Pascal's principle relates fluid speed to pressure along a steady streamline.",
+    "expected_label": "insufficiently_supported",
+    "expected_flag_types": ["technical_term"],
+    "rationale": "Substituted named physics principle 'Pascal's' for 'Bernoulli's'."
+  }
+]
