@@ -1080,6 +1080,8 @@ def recommend_study_windows(
         start_day = reference_date or date.today()
     commute = float(commute_one_way_min) if commute_one_way_min else 0.0
     candidates = []
+    ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+    current_ist_hour = ist_now.hour
     for offset in range(max(1, int(days))):
         day = start_day + timedelta(days=offset)
         blocks = _occupied_blocks(events, day)
@@ -1091,7 +1093,8 @@ def recommend_study_windows(
             busy += [(first - commute, first), (last, last + commute)]
             commute_note = f' or your {round(commute)}-min commute around classes'
         class_hours = round(sum(e - s for s, e in classes) / 60.0, 1)
-        for hour in range(8, 22):
+        min_hour = (current_ist_hour + 1) if (offset == 0 and day == ist_now.date()) else 8
+        for hour in range(max(8, min_hour), 22):
             start_min, end_min = hour * 60, hour * 60 + 120
             if any(start_min < block_end and end_min > block_start for block_start, block_end in busy):
                 continue

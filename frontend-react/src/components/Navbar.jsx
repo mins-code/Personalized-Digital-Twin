@@ -24,7 +24,13 @@ export default function Navbar() {
   return (
     <header className="navbar">
       <div className="navbar-inner">
-        <NavLink to="/" className="navbar-brand"><span className="brand-mark">C</span><span>CogniSync</span></NavLink>
+        <NavLink to="/" className="navbar-brand" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', fontFamily: 'Newsreader, serif', fontSize: '1.35rem', fontWeight: 600, letterSpacing: '-0.01em', color: 'var(--on-surface)' }}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--tertiary-fixed)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="9" cy="12" r="5" />
+            <circle cx="15" cy="12" r="5" />
+          </svg>
+          <span>CogniSync</span>
+        </NavLink>
 
         {isAuthenticated && (
           <nav className="navbar-links">

@@ -420,7 +420,7 @@ export default function DashboardPage() {
                           {planView === 'week' && w.date ? `${new Date(`${w.date}T00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} · ` : ''}
                           {w.start_time} - {w.end_time}
                         </span>
-                        <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{w.reason}</span>
+
                       </div>
                       <div style={{ flexShrink: 0, textAlign: 'right' }}>
                         {windowRanked ? (

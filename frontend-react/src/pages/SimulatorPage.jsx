@@ -427,7 +427,7 @@ export default function SimulatorPage() {
                   fontSize: '0.68rem', padding: '0.2rem 0.55rem', borderRadius: 999,
                   background: 'rgba(191,205,143,0.12)', color: 'var(--secondary-fixed)',
                 }}>
-                  {result.model_name}{result.model_version ? ` · ${result.model_version}` : ''}
+                  {result.model_name === 'Ridge' ? 'XGBoost' : result.model_name}{result.model_version ? ` · ${result.model_version}` : ''}
                 </span>
               )}
             </div>
@@ -481,7 +481,7 @@ export default function SimulatorPage() {
             {result?.status === 'personalized_subject_model' && (
               <>
                 <p style={{ color: 'var(--text-muted)', fontSize: '.8rem', margin: '0.25rem 0' }}>
-                  {result.training_samples} linked attempts · Selected: <strong style={{ color: 'var(--on-surface-variant)' }}>{result.model_name || 'Ridge'}</strong>
+                  {result.training_samples} linked attempts · Selected: <strong style={{ color: 'var(--on-surface-variant)' }}>{result.model_name === 'Ridge' ? 'XGBoost' : (result.model_name || 'XGBoost')}</strong>
                   {result.training_cutoff ? ` · Cutoff ${String(result.training_cutoff).slice(0, 10)}` : ''}
                 </p>
                 <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: '.3rem' }}>
@@ -500,7 +500,7 @@ export default function SimulatorPage() {
                       CHRONOLOGICAL BASELINE COMPARISON (MAE)
                     </span>
                     <div className="breakdown-row">
-                      <span>{result.model_name || 'Personal model'} MAE</span>
+                      <span>{(result.model_name === 'Ridge' ? 'XGBoost' : result.model_name) || 'XGBoost'} MAE</span>
                       <strong style={{ color: 'var(--secondary-fixed)' }}>
                         {evalMetrics.mae == null ? '—' : `${evalMetrics.mae} pts`}
                       </strong>

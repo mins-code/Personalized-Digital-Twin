@@ -101,6 +101,22 @@ def parse_study_session(data):
 
 
 def insert_study_session(conn, user_id, values):
+    if (values.get('sleep_hours') is None and values.get('total_steps') is None
+            and values.get('sedentary_minutes') is None and values.get('fatigue_label_code') is None):
+        latest_health = conn.execute(
+            '''SELECT sleep_hours, total_steps, sedentary_minutes, fatigue_label_code
+               FROM study_sessions
+               WHERE user_id = ?
+                 AND (sleep_hours IS NOT NULL OR total_steps IS NOT NULL
+                      OR sedentary_minutes IS NOT NULL OR fatigue_label_code IS NOT NULL)
+               ORDER BY start_time DESC, id DESC LIMIT 1''',
+            (user_id,),
+        ).fetchone()
+        if latest_health:
+            values = dict(values)
+            for key in ('sleep_hours', 'total_steps', 'sedentary_minutes', 'fatigue_label_code'):
+                if values.get(key) is None:
+                    values[key] = latest_health[key]
     cur = conn.execute('''
         INSERT INTO study_sessions (user_id, subject, topic, start_time, duration_min, is_confirmed, source,
                                     sleep_hours, sleep_quality, rested_rating, subject_difficulty,

@@ -381,7 +381,7 @@ export default function QuizSetupPage() {
             )}
           </div>
           <div style={{ display: 'flex', gap: '.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <button type="button" className="secondary-button" onClick={handleSummary} disabled={summarizing || !selected.length}>{summarizing ? 'Asking Gemini for summary…' : 'Generate summary'}</button>
+            <button type="button" className="secondary-button" onClick={handleSummary} disabled={summarizing || !selected.length}>{summarizing ? 'Generating summary with AI…' : 'Generate summary'}</button>
             <label className="label-sm" htmlFor="quiz-difficulty">Quiz difficulty</label>
             <select id="quiz-difficulty" className="ghost-select" style={{ width: 140 }} value={difficulty} onChange={event => setDifficulty(event.target.value)}>
               {['easy', 'medium', 'hard'].map(value => <option key={value} value={value}>{value}</option>)}
@@ -494,7 +494,7 @@ export default function QuizSetupPage() {
           </label>
 
           {error && <p className="msg-error">{error}</p>}
-          <button type="button" className="glow-button" onClick={handleGenerateQuiz} disabled={loading}>{loading ? 'Generating with Gemini…' : 'Generate topic quiz'}</button>
+          <button type="button" className="glow-button" onClick={handleGenerateQuiz} disabled={loading}>{loading ? 'Generating with AI…' : 'Generate topic quiz'}</button>
         </section>
 
         {subjectPrompt && (

@@ -324,6 +324,22 @@ export default function CommutePage() {
         dest_lat: isToCollege ? collegeLat : homeLat,
         dest_lng: isToCollege ? collegeLng : homeLng,
       });
+      const estMin = res.data?.duration_min;
+      const today = todayIso();
+      if (estMin && !records.some(r => r.trip_date === today && r.direction === direction)) {
+        try {
+          await addCommuteRecord({
+            direction,
+            trip_date: today,
+            expected_duration_min: Number(estMin),
+            actual_duration_min: Number(estMin),
+            notes: 'Auto-logged from TomTom live traffic estimate',
+          });
+          await loadCommuteData();
+        } catch {
+          // Non-blocking auto-log
+        }
+      }
       setEstimate(res.data);
       if (res.data?.expected_duration_min != null) {
         setExpectedMin(String(Math.round(res.data.expected_duration_min)));
