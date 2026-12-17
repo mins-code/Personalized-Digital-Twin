@@ -5,6 +5,8 @@ import hashlib
 import os
 import re
 import threading
+import urllib.error
+import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
 try:
@@ -45,35 +47,139 @@ def _client():
     return genai.Client(api_key=key)
 
 
-def _generate_json(prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
+def _extract_json_object(raw_text: str) -> Dict[str, Any]:
+    """Parse a JSON object from LLM text, tolerating markdown code fences or prose wrappers."""
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text).strip()
     try:
-        with _client() as client:
-            primary = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-            models = [primary]
-            fallback = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
-            if fallback and fallback != primary:
-                models.append(fallback)
-            last_error = None
-            for model in models:
-                try:
-                    response = client.models.generate_content(
-                        model=model,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema),
-                    )
-                    value = response.parsed
-                    if value is None:
-                        value = json.loads(response.text or "{}")
-                    if hasattr(value, "model_dump"):
-                        value = value.model_dump()
-                    return dict(value)
-                except Exception as exc:
-                    last_error = exc
-            raise last_error
-    except GeminiConfigurationError:
-        raise
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        parsed = json.loads(text[start:end + 1])
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("LLM response did not contain a valid JSON object.")
+
+
+def _generate_json_nvidia(prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
+    api_key = (os.environ.get("NVIDIA_API_KEY") or "").strip()
+    if not api_key:
+        raise GeminiConfigurationError("NVIDIA_API_KEY is not configured.")
+    base_url = (os.environ.get("NVIDIA_BASE_URL") or "https://integrate.api.nvidia.com/v1").rstrip("/")
+    model = (os.environ.get("NVIDIA_MODEL") or "qwen/qwen4-35b-a3b").strip()
+    schema_hint = json.dumps(schema, ensure_ascii=False)
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You are a precise academic assistant. Respond with ONLY a valid JSON object "
+                    "(no markdown fences, no extra commentary) that strictly conforms to this JSON schema: "
+                    + schema_hint
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 2048,
+    }
+    req = urllib.request.Request(
+        f"{base_url}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="ignore")[:300]
+        except Exception:
+            pass
+        raise GeminiGenerationError(f"NVIDIA NIM request failed (HTTP {exc.code}): {detail or exc.reason}") from exc
     except Exception as exc:
-        raise GeminiGenerationError(f"Gemini request failed: {exc}") from exc
+        raise GeminiGenerationError(f"NVIDIA NIM request failed: {exc}") from exc
+
+    choices = body.get("choices") or []
+    message = (choices[0].get("message") or {}) if choices else {}
+    content = message.get("content") or ""
+    if not content.strip():
+        raise GeminiGenerationError("NVIDIA NIM returned an empty response.")
+    return _extract_json_object(content)
+
+
+def _generate_json_gemini(prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
+    with _client() as client:
+        primary = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        models = [primary]
+        fallback = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash-lite")
+        if fallback and fallback != primary:
+            models.append(fallback)
+        last_error = None
+        for model in models:
+            try:
+                response = client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema),
+                )
+                value = response.parsed
+                if value is None:
+                    value = _extract_json_object(response.text or "{}")
+                if hasattr(value, "model_dump"):
+                    value = value.model_dump()
+                return dict(value)
+            except Exception as exc:
+                last_error = exc
+        raise last_error
+
+
+def _generate_json(prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
+    has_nvidia = bool((os.environ.get("NVIDIA_API_KEY") or "").strip())
+    has_gemini = bool((os.environ.get("GEMINI_API_KEY") or "").strip())
+    if not has_nvidia and not has_gemini:
+        raise GeminiConfigurationError(
+            "Set NVIDIA_API_KEY or GEMINI_API_KEY in the backend environment to use AI study tools."
+        )
+
+    prefer = (os.environ.get("LLM_PROVIDER") or ("nvidia" if has_nvidia else "gemini")).strip().lower()
+    providers = []
+    if prefer == "nvidia":
+        if has_nvidia:
+            providers.append(("nvidia", _generate_json_nvidia))
+        if has_gemini:
+            providers.append(("gemini", _generate_json_gemini))
+    else:
+        if has_gemini:
+            providers.append(("gemini", _generate_json_gemini))
+        if has_nvidia:
+            providers.append(("nvidia", _generate_json_nvidia))
+
+    last_error = None
+    for _, fn in providers:
+        try:
+            return fn(prompt, schema)
+        except GeminiConfigurationError as exc:
+            last_error = exc
+        except Exception as exc:
+            last_error = exc
+    if isinstance(last_error, GeminiConfigurationError):
+        raise last_error
+    raise GeminiGenerationError(f"LLM request failed: {last_error}") from last_error
 
 
 def _get_rapidocr_engine():

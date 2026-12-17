@@ -178,7 +178,10 @@ def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
                 update_upload_job(job_id, ocr_used=ocr_used)
                 extracted_text = '\n'.join(item['text'] for item in chunks)
                 update_upload_job(job_id, stage='Classifying subject with Gemini', progress=0.32)
-                classification = classify_document(extracted_text)
+                try:
+                    classification = classify_document(extracted_text)
+                except Exception:
+                    classification = {'subject': 'Unclassified', 'confidence': 0.0}
         except Exception:
             chunks = []
         subject_event = upload_subject_events[job_id]
@@ -194,6 +197,7 @@ def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
         subject = str(decision or '').strip()[:100]
         if not subject:
             raise ValueError('Enter a subject name to continue.')
+        update_upload_job(job_id, status='processing', stage=f'Saving PDF to {subject}', progress=0.48, subject=subject)
         subject_slug = secure_filename(subject.lower().replace(' ', '-')) or 'unclassified'
         relative_dir = os.path.join(str(user_id), subject_slug)
         subject_dir = os.path.join(app.config['UPLOAD_FOLDER'], relative_dir)
@@ -214,7 +218,7 @@ def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
             conn.close()
 
         if chunks:
-            update_upload_job(job_id, stage=f'Saved in {subject}; indexing {len(chunks)} chunks', progress=0.58,
+            update_upload_job(job_id, status='processing', stage=f'Saved in {subject}; indexing {len(chunks)} chunks', progress=0.58,
                               subject=subject, chunk_count=len(chunks))
             def report_embedding_progress(done, total):
                 update_upload_job(job_id, stage=f'Indexing PDF chunks ({done}/{total})',
@@ -1438,6 +1442,15 @@ def confirm_upload_subject(job_id):
         if action == 'confirm' and not subject:
             return jsonify({'error': 'Subject name is required.'}), 400
         job['subject_decision'] = subject if action == 'confirm' else 'cancel'
+        if action == 'confirm':
+            job['status'] = 'processing'
+            job['stage'] = f'Saving PDF to {subject}'
+            job['progress'] = 0.45
+            job['subject'] = subject
+        else:
+            job['status'] = 'cancelled'
+            job['stage'] = 'Upload cancelled'
+            job['progress'] = 1.0
         event = upload_subject_events.get(job_id)
         if event:
             event.set()

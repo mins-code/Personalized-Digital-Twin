@@ -511,17 +511,34 @@ export default function DashboardPage() {
             </p>
 
             <div
+              role="button"
+              tabIndex={0}
+              aria-label="Upload course PDF files"
+              onClick={() => { if (!uploading) syllabusInputRef.current?.click(); }}
+              onKeyDown={event => {
+                if (!uploading && (event.key === 'Enter' || event.key === ' ')) {
+                  event.preventDefault();
+                  syllabusInputRef.current?.click();
+                }
+              }}
               onDragOver={event => { event.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
               onDrop={event => { event.preventDefault(); setDragOver(false); handleSyllabusUpload(event.dataTransfer.files); }}
               style={{ border: `1px dashed ${dragOver ? 'var(--accent)' : 'rgba(255,255,255,0.24)'}`, borderRadius: 10,
                 background: dragOver ? 'rgba(180,145,90,0.12)' : 'rgba(255,255,255,0.025)', padding: '1rem',
-                textAlign: 'center', marginBottom: '1rem', transition: 'all .18s ease' }}
+                textAlign: 'center', marginBottom: '1rem', transition: 'all .18s ease',
+                cursor: uploading ? 'wait' : 'pointer' }}
             >
               <span className="material-symbols-outlined" style={{ color: 'var(--accent)', fontSize: '1.7rem' }}>drive_folder_upload</span>
-              <div style={{ fontSize: '.78rem', color: 'var(--text-primary)' }}>Drag and drop PDF files</div>
-              <div style={{ fontSize: '.68rem', color: 'var(--text-muted)', marginTop: '.2rem' }}>or choose files with “Add PDF”</div>
+              <div style={{ fontSize: '.78rem', color: 'var(--text-primary)' }}>Click or drag and drop PDF files</div>
+              <div style={{ fontSize: '.68rem', color: 'var(--text-muted)', marginTop: '.2rem' }}>Text-based or scanned (OCR) PDFs supported</div>
             </div>
+
+            {uploadMsg && (
+              <p role="status" style={{ fontSize: '0.78rem', marginBottom: '0.85rem', color: /failed|could not|error|choose|cancel/i.test(uploadMsg) ? '#f87171' : '#4ade80' }}>
+                {uploadMsg}
+              </p>
+            )}
 
             {uploadState && <div aria-live="polite" style={{ marginBottom: '1rem', padding: '.8rem', borderRadius: 8, background: 'rgba(255,255,255,0.04)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '.5rem', fontSize: '.72rem' }}>
