@@ -65,6 +65,12 @@ export const uploadSchedulePDF = (file, category, options = {}) => {
   });
 };
 
+/* ── Pending Tasks & Effort Estimates ───────────────────── */
+export const getPendingTasks = (params = {}) => api.get('/api/tasks', { params });
+export const addPendingTask = (data) => api.post('/api/tasks', data);
+export const updatePendingTask = (id, data) => api.put(`/api/tasks/${id}`, data);
+export const deletePendingTask = (id) => api.delete(`/api/tasks/${id}`);
+
 /* ── Commute Tracking ───────────────────────────────────── */
 export const getCommuteRecords = () => api.get('/api/commute');
 export const addCommuteRecord = (data) => api.post('/api/commute', data);

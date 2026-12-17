@@ -11,11 +11,11 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 
 from db import init_db, get_db, hash_password, check_password, is_legacy_password_hash
-from models import (calculate_workload_metrics, recommend_study_windows,
+from models import (calculate_workload_metrics, recommend_study_windows, rank_study_windows,
                     predict_subject_score, SCORE_CALIBRATION_MIN_SAMPLES, SCORE_MIN_SAMPLES)
 from rag_engine import (
     extract_text_from_pdf, extract_pdf_chunks, generate_quiz_questions, summarize_text, classify_document,
-    index_document, indexed_chunk_count, retrieve_indexed_chunks, delete_indexed_document,
+    index_document, indexed_chunk_count, retrieve_indexed_chunks, delete_indexed_document, ocr_available,
     GeminiConfigurationError, GeminiGenerationError,
 )
 from schedule_engine import extract_schedule, schedule_conflicts
@@ -168,12 +168,14 @@ def process_study_pdf(job_id, user_id, temp_path, display_name, clean_name):
     indexed = False
     record_created = False
     try:
-        update_upload_job(job_id, stage='Extracting PDF text', progress=0.12)
+        update_upload_job(job_id, stage='Extracting PDF text (with OCR fallback for scanned pages)', progress=0.12)
         chunks = []
         classification = {'subject': 'Unclassified', 'confidence': 0.0}
         try:
             chunks = extract_pdf_chunks(temp_path)
             if chunks:
+                ocr_used = any(bool(item.get('ocr_used')) for item in chunks)
+                update_upload_job(job_id, ocr_used=ocr_used)
                 extracted_text = '\n'.join(item['text'] for item in chunks)
                 update_upload_job(job_id, stage='Classifying subject with Gemini', progress=0.32)
                 classification = classify_document(extracted_text)
@@ -354,6 +356,18 @@ def me():
         'google_health_connected': bool(user['google_health_connected']),
     })
 
+def _load_pending_tasks(conn, user_id):
+    """Return the user's open pending tasks (graceful if table is absent on legacy DB)."""
+    try:
+        rows = conn.execute(
+            "SELECT * FROM pending_tasks WHERE user_id = ? AND status = 'pending' ORDER BY id ASC",
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.OperationalError:
+        return []
+
+
 # ── Dashboard & Meta Endpoints ─────────────────────────────────────
 @app.route('/api/dashboard-meta', methods=['GET'])
 def dashboard_meta():
@@ -368,10 +382,12 @@ def dashboard_meta():
         return jsonify({'error': 'date must be YYYY-MM-DD and window_days a whole number.'}), 400
     if not date.today() <= view_date <= date.today() + timedelta(days=13):
         return jsonify({'error': 'date must be within the next two weeks.'}), 400
+    preferred_subject = str(request.args.get('subject') or '').strip() or None
 
     conn = get_db()
-    # 1. Fetch academic events & compute workload for the viewed day
+    # 1. Fetch academic events & pending tasks, then compute workload for the viewed day
     events_list = load_academic_events(conn, user['id'])
+    open_tasks = _load_pending_tasks(conn, user['id'])
 
     # 2. Fetch latest commute record
     commute = conn.execute(
@@ -382,16 +398,76 @@ def dashboard_meta():
     one_way = float(commute['actual_duration_min']) if commute else None
     workload = calculate_workload_metrics(
         events_list, reference_date=view_date,
-        commute_duration_min=one_way * DEFAULT_COMMUTE_TRIPS_PER_DAY if one_way is not None else None)
+        commute_duration_min=one_way * DEFAULT_COMMUTE_TRIPS_PER_DAY if one_way is not None else None,
+        pending_tasks=open_tasks)
 
     fatigue_estimate = get_fatigue_estimate(conn, user['id'])
 
     # 5. Study Time Recommendation Engine (PRD Section 6.11)
-    recommended_windows = recommend_study_windows(events_list, reference_date=view_date, days=window_days,
-                                                  commute_one_way_min=one_way)
+    candidate_windows = recommend_study_windows(events_list, reference_date=view_date, days=window_days,
+                                                commute_one_way_min=one_way)
+    attempt_rows = conn.execute('''
+        SELECT id, subject, topic, created_at, score, feature_snapshot
+        FROM quiz_attempts
+        WHERE user_id = ? AND subject IS NOT NULL AND linked_study_id IS NOT NULL
+          AND COALESCE(is_delayed_retention, 0) = 0
+        ORDER BY id
+    ''', (user['id'],)).fetchall()
+    attempts_by_subject = {}
+    for row in attempt_rows:
+        subj = str(row['subject']).strip()
+        if subj:
+            attempts_by_subject.setdefault(subj, []).append(dict(row))
+
+    cal_rows = conn.execute('''
+        SELECT subject, COUNT(*) AS n, AVG(prediction_error) AS mean_error
+        FROM score_predictions
+        WHERE user_id = ? AND actual_score IS NOT NULL
+        GROUP BY subject
+    ''', (user['id'],)).fetchall()
+    calibration_by_subject = {
+        row['subject']: (-float(row['mean_error'] or 0.0), int(row['n'] or 0))
+        for row in cal_rows if row['subject']
+    }
+
+    target_subject = None
+    eligible_subjects = [
+        subj for subj, rows in attempts_by_subject.items() if len(rows) >= SCORE_MIN_SAMPLES
+    ]
+    if preferred_subject:
+        for subj in eligible_subjects:
+            if subj.casefold() == preferred_subject.casefold():
+                target_subject = subj
+                break
+    if target_subject is None and eligible_subjects:
+        target_subject = sorted(
+            eligible_subjects,
+            key=lambda s: (-len(attempts_by_subject[s]), s.casefold()),
+        )[0]
+
+    base_scenario = None
+    if target_subject is not None:
+        latest_subj_session = conn.execute(
+            'SELECT * FROM study_sessions WHERE user_id = ? AND subject = ? ORDER BY id DESC LIMIT 1',
+            (user['id'], target_subject),
+        ).fetchone()
+        base_scenario = build_score_context(
+            conn, user['id'], target_subject,
+            study_session=latest_subj_session, tz_name=user['timezone'],
+        )
+        base_scenario.pop('context_meta', None)
+        base_scenario['workload_score'] = workload['workload_score']
+
+    recommended_windows = rank_study_windows(
+        candidate_windows,
+        attempts_by_subject=attempts_by_subject,
+        base_scenario=base_scenario,
+        preferred_subject=preferred_subject,
+        calibration_by_subject=calibration_by_subject,
+    )
     best_time = recommended_windows[0]['start_time'] if recommended_windows else None
     shown_windows, per_day = [], {}
-    for window in recommended_windows:  # first 4 windows of each day
+    for window in recommended_windows:  # top 4 windows of each day
         if per_day.get(window['date'], 0) < 4:
             shown_windows.append(window)
             per_day[window['date']] = per_day.get(window['date'], 0) + 1
@@ -413,6 +489,8 @@ def dashboard_meta():
         'commute_status': commute_dict,
         'window_days': window_days,
         'view_date': view_date.isoformat(),
+        'ranking_mode': shown_windows[0]['ranking_mode'] if shown_windows else 'availability_fallback',
+        'ranked_subject': shown_windows[0]['ranked_subject'] if shown_windows else None,
         'recommended_windows': shown_windows
     })
 
@@ -1081,6 +1159,7 @@ def retention_scenario():
 
     conn = get_db()
     events = load_academic_events(conn, user['id'])
+    open_tasks = _load_pending_tasks(conn, user['id'])
     fatigue = get_fatigue_estimate(conn, user['id'])
     commute = conn.execute(
         'SELECT expected_duration_min, actual_duration_min FROM commute_records WHERE user_id = ? ORDER BY id DESC LIMIT 1',
@@ -1090,7 +1169,9 @@ def retention_scenario():
         commute_duration = float(commute['actual_duration_min'])
     # Commute records and the scenario input are one-way trips; the day's travel is trips x duration.
     daily_commute = commute_duration * trips_per_day if commute_duration is not None else None
-    workload = calculate_workload_metrics(events, reference_date=ref_date, commute_duration_min=daily_commute)
+    workload = calculate_workload_metrics(
+        events, reference_date=ref_date, commute_duration_min=daily_commute, pending_tasks=open_tasks
+    )
     expected_commute = float(commute['expected_duration_min']) if commute else None
     commute_deviation = commute_duration - expected_commute if commute_duration is not None and expected_commute is not None else None
 
@@ -1776,9 +1857,11 @@ def _register_blueprints(flask_app):
     """Register core and modular feature blueprints cleanly."""
     from routes_profile import profile_bp
     from routes_activity import activity_bp
+    from routes_tasks import tasks_bp
 
     flask_app.register_blueprint(profile_bp)
     flask_app.register_blueprint(activity_bp)
+    flask_app.register_blueprint(tasks_bp)
 
     for module_name, attr_name in (
         ('routes_retention', 'retention_bp'),

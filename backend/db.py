@@ -392,6 +392,22 @@ def init_db(db_path: str = None):
     )
     ''')
 
+    # 14. Student-supplied Pending Tasks & Effort Estimates (PRD Section 6.4)
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS pending_tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        subject TEXT,
+        due_date TEXT,
+        estimated_effort_hours REAL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        completed_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+
     # Upgrade databases created by earlier CogniSync versions in place.
     # CREATE TABLE IF NOT EXISTS does not add columns to an existing table.
     required_columns = {
@@ -498,6 +514,7 @@ def init_db(db_path: str = None):
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_content_reports_user ON content_reports(user_id, created_at)')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_delayed_quiz_schedules_user_status ON delayed_quiz_schedules(user_id, status, scheduled_for)')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_model_registry_user_type_subject ON model_registry(user_id, model_type, subject, id)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_pending_tasks_user_status ON pending_tasks(user_id, status)')
 
     conn.commit()
     conn.close()

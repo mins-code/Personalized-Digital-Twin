@@ -1,0 +1,1830 @@
+{
+  "generated_at": "2026-12-16T10:25:14Z",
+  "advisory_notice": "Advisory check only \u2014 automated meaning-preservation checks help surface potential numeric/unit changes, negation flips, dropped conditions, or technical-term drift, but do not guarantee perfect factual verification. Always verify against the source textbook.",
+  "dataset_path": "meaning_eval/labelled_claims.json",
+  "dataset_size": 56,
+  "categories": [
+    "condition_change",
+    "contradicted",
+    "insufficiently_supported",
+    "negation_change",
+    "number_unit_change",
+    "supported",
+    "technical_term_change"
+  ],
+  "nli_environment": {
+    "nli_available": false,
+    "nli_model_name": null,
+    "nli_status": "transformers/torch unavailable: No module named 'torch'"
+  },
+  "primary_evaluation": {
+    "mode": "rules_only",
+    "requested_nli": false,
+    "engine_used": "tfidf_rules_fallback",
+    "nli_available": false,
+    "nli_model_name": null,
+    "total_examples": 56,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "false_alarm_rate": 0.0,
+    "false_alarms": 0,
+    "binary_issue_detection": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "per_class": {
+      "supported": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 8,
+        "tp": 8,
+        "fp": 0,
+        "fn": 0
+      },
+      "contradicted": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 30,
+        "tp": 30,
+        "fp": 0,
+        "fn": 0
+      },
+      "insufficiently_supported": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 18,
+        "tp": 18,
+        "fp": 0,
+        "fn": 0
+      }
+    },
+    "confusion_matrix": {
+      "supported": {
+        "supported": 8,
+        "contradicted": 0,
+        "insufficiently_supported": 0
+      },
+      "contradicted": {
+        "supported": 0,
+        "contradicted": 30,
+        "insufficiently_supported": 0
+      },
+      "insufficiently_supported": {
+        "supported": 0,
+        "contradicted": 0,
+        "insufficiently_supported": 18
+      }
+    },
+    "per_category": {
+      "supported": {
+        "total": 8,
+        "exact_label_accuracy": 1.0,
+        "exact_label_correct": 8,
+        "detection_or_acceptance_rate": 1.0,
+        "flag_match_rate": null
+      },
+      "contradicted": {
+        "total": 8,
+        "exact_label_accuracy": 1.0,
+        "exact_label_correct": 8,
+        "detection_or_acceptance_rate": 1.0,
+        "flag_match_rate": 1.0
+      },
+      "insufficiently_supported": {
+        "total": 8,
+        "exact_label_accuracy": 1.0,
+        "exact_label_correct": 8,
+        "detection_or_acceptance_rate": 1.0,
+        "flag_match_rate": 1.0
+      },
+      "number_unit_change": {
+        "total": 8,
+        "exact_label_accuracy": 1.0,
+        "exact_label_correct": 8,
+        "detection_or_acceptance_rate": 1.0,
+        "flag_match_rate": 1.0
+      },
+      "negation_change": {
+        "total": 8,
+        "exact_label_accuracy": 1.0,
+        "exact_label_correct": 8,
+        "detection_or_acceptance_rate": 1.0,
+        "flag_match_rate": 1.0
+      },
+      "condition_change": {
+        "total": 8,
+        "exact_label_accuracy": 1.0,
+        "exact_label_correct": 8,
+        "detection_or_acceptance_rate": 1.0,
+        "flag_match_rate": 1.0
+      },
+      "technical_term_change": {
+        "total": 8,
+        "exact_label_accuracy": 1.0,
+        "exact_label_correct": 8,
+        "detection_or_acceptance_rate": 1.0,
+        "flag_match_rate": 1.0
+      }
+    },
+    "misclassified_count": 0,
+    "misclassified": [],
+    "predictions": [
+      {
+        "id": "sup-01",
+        "category": "supported",
+        "domain": "Pharmacology",
+        "expected_label": "supported",
+        "predicted_label": "supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+      },
+      {
+        "id": "sup-02",
+        "category": "supported",
+        "domain": "Computer Science",
+        "expected_label": "supported",
+        "predicted_label": "supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+      },
+      {
+        "id": "sup-03",
+        "category": "supported",
+        "domain": "Biology",
+        "expected_label": "supported",
+        "predicted_label": "supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+      },
+      {
+        "id": "sup-04",
+        "category": "supported",
+        "domain": "Physics",
+        "expected_label": "supported",
+        "predicted_label": "supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+      },
+      {
+        "id": "sup-05",
+        "category": "supported",
+        "domain": "Chemistry",
+        "expected_label": "supported",
+        "predicted_label": "supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+      },
+      {
+        "id": "sup-06",
+        "category": "supported",
+        "domain": "Computer Science",
+        "expected_label": "supported",
+        "predicted_label": "supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+      },
+      {
+        "id": "sup-07",
+        "category": "supported",
+        "domain": "Biology",
+        "expected_label": "supported",
+        "predicted_label": "supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+      },
+      {
+        "id": "sup-08",
+        "category": "supported",
+        "domain": "Mathematics",
+        "expected_label": "supported",
+        "predicted_label": "supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+      },
+      {
+        "id": "con-01",
+        "category": "contradicted",
+        "domain": "Chemistry",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Polarity/direction reversal: claim says 'absorbs' while source says 'releases'."
+      },
+      {
+        "id": "con-02",
+        "category": "contradicted",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation",
+          "technical_term"
+        ],
+        "reason": "Polarity/direction reversal: claim says 'latest' while source says 'earliest'."
+      },
+      {
+        "id": "con-03",
+        "category": "contradicted",
+        "domain": "Physics",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Polarity/direction reversal: claim says 'directly' while source says 'inversely'."
+      },
+      {
+        "id": "con-04",
+        "category": "contradicted",
+        "domain": "Biology",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Polarity/direction reversal: claim says 'raises' while source says 'lowers'."
+      },
+      {
+        "id": "con-05",
+        "category": "contradicted",
+        "domain": "Economics",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Polarity/direction reversal: claim says 'increases' while source says 'decreases'."
+      },
+      {
+        "id": "con-06",
+        "category": "contradicted",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim omits source negation ('cannot'), reversing its polarity."
+      },
+      {
+        "id": "con-07",
+        "category": "contradicted",
+        "domain": "Physics",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Polarity/direction reversal: claim says 'repulsion' while source says 'attraction'."
+      },
+      {
+        "id": "con-08",
+        "category": "contradicted",
+        "domain": "Chemistry",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Polarity/direction reversal: claim says 'above' while source says 'below'."
+      },
+      {
+        "id": "ins-01",
+        "category": "insufficiently_supported",
+        "domain": "Biology",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+      },
+      {
+        "id": "ins-02",
+        "category": "insufficiently_supported",
+        "domain": "Computer Science",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+      },
+      {
+        "id": "ins-03",
+        "category": "insufficiently_supported",
+        "domain": "Pharmacology",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+      },
+      {
+        "id": "ins-04",
+        "category": "insufficiently_supported",
+        "domain": "Physics",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [
+          "technical_term"
+        ],
+        "reason": "Technical term(s) not present in source textbook: London."
+      },
+      {
+        "id": "ins-05",
+        "category": "insufficiently_supported",
+        "domain": "Chemistry",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+      },
+      {
+        "id": "ins-06",
+        "category": "insufficiently_supported",
+        "domain": "Economics",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+      },
+      {
+        "id": "ins-07",
+        "category": "insufficiently_supported",
+        "domain": "Computer Science",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [],
+        "observed_flag_types": [],
+        "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+      },
+      {
+        "id": "ins-08",
+        "category": "insufficiently_supported",
+        "domain": "Biology",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Ungrounded quantity '12 minutes' does not appear in the source passage."
+      },
+      {
+        "id": "num-01",
+        "category": "number_unit_change",
+        "domain": "Pharmacology",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Numeric value mismatch: claim states '100 mg' while source states '10 mg'."
+      },
+      {
+        "id": "num-02",
+        "category": "number_unit_change",
+        "domain": "Pharmacology",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Unit mismatch: claim states '10 g' while source states '10 mg'."
+      },
+      {
+        "id": "num-03",
+        "category": "number_unit_change",
+        "domain": "Biology",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Number mismatch: claim states '4.7' while source states '7.4'."
+      },
+      {
+        "id": "num-04",
+        "category": "number_unit_change",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Numeric value mismatch: claim states '128 bits' while source states '32 bits'."
+      },
+      {
+        "id": "num-05",
+        "category": "number_unit_change",
+        "domain": "Medicine",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Numeric value mismatch: claim states '50%' while source states '5%'."
+      },
+      {
+        "id": "num-06",
+        "category": "number_unit_change",
+        "domain": "History of Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Year/date mismatch: claim cites 1787 while source cites 1687."
+      },
+      {
+        "id": "num-07",
+        "category": "number_unit_change",
+        "domain": "Physics",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Numeric value mismatch: claim states '19.8 m/s^2' while source states '9.8 m/s^2'."
+      },
+      {
+        "id": "num-08",
+        "category": "number_unit_change",
+        "domain": "Biology",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "number_unit"
+        ],
+        "observed_flag_types": [
+          "number_unit"
+        ],
+        "reason": "Number mismatch: claim states '36' while source states '2'."
+      },
+      {
+        "id": "neg-01",
+        "category": "negation_change",
+        "domain": "Biochemistry",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim omits source negation ('do not'), reversing its polarity."
+      },
+      {
+        "id": "neg-02",
+        "category": "negation_change",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim omits source negation ('does not'), reversing its polarity."
+      },
+      {
+        "id": "neg-03",
+        "category": "negation_change",
+        "domain": "Biology",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim introduces negation ('without') that reverses the positive source statement."
+      },
+      {
+        "id": "neg-04",
+        "category": "negation_change",
+        "domain": "Physics",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim omits source negation ('cannot'), reversing its polarity."
+      },
+      {
+        "id": "neg-05",
+        "category": "negation_change",
+        "domain": "Chemistry",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim introduces negation ('never') that reverses the positive source statement."
+      },
+      {
+        "id": "neg-06",
+        "category": "negation_change",
+        "domain": "Mathematics",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim introduces negation ('is not') that reverses the positive source statement."
+      },
+      {
+        "id": "neg-07",
+        "category": "negation_change",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim introduces negation ('fails to') that reverses the positive source statement."
+      },
+      {
+        "id": "neg-08",
+        "category": "negation_change",
+        "domain": "Biology",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "negation"
+        ],
+        "observed_flag_types": [
+          "negation"
+        ],
+        "reason": "Negation flip: claim omits source negation ('lack'), reversing its polarity."
+      },
+      {
+        "id": "cnd-01",
+        "category": "condition_change",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "condition"
+        ],
+        "observed_flag_types": [
+          "condition"
+        ],
+        "reason": "Overgeneralization: claim uses 'always, every' while dropping the source condition/exception ('only when')."
+      },
+      {
+        "id": "cnd-02",
+        "category": "condition_change",
+        "domain": "Chemistry",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "condition"
+        ],
+        "observed_flag_types": [
+          "condition"
+        ],
+        "reason": "Overgeneralization: claim uses 'all' while dropping the source condition/exception ('except')."
+      },
+      {
+        "id": "cnd-03",
+        "category": "condition_change",
+        "domain": "Medicine",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "condition"
+        ],
+        "observed_flag_types": [
+          "condition"
+        ],
+        "reason": "Overgeneralization: claim uses absolute language ('always') whereas source hedges with 'may'."
+      },
+      {
+        "id": "cnd-04",
+        "category": "condition_change",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "condition"
+        ],
+        "observed_flag_types": [
+          "condition"
+        ],
+        "reason": "Overgeneralization: claim uses 'always, every' while dropping the source condition/exception ('provided that')."
+      },
+      {
+        "id": "cnd-05",
+        "category": "condition_change",
+        "domain": "Pharmacology",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "condition"
+        ],
+        "observed_flag_types": [
+          "condition"
+        ],
+        "reason": "Condition or exception dropped: source qualifies this with 'except'."
+      },
+      {
+        "id": "cnd-06",
+        "category": "condition_change",
+        "domain": "Physics",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "condition"
+        ],
+        "observed_flag_types": [
+          "condition"
+        ],
+        "reason": "Condition or exception dropped: source qualifies this with 'unless'."
+      },
+      {
+        "id": "cnd-07",
+        "category": "condition_change",
+        "domain": "Mathematics",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "condition"
+        ],
+        "observed_flag_types": [
+          "condition"
+        ],
+        "reason": "Condition or exception dropped: source qualifies this with 'only if'."
+      },
+      {
+        "id": "cnd-08",
+        "category": "condition_change",
+        "domain": "Biology",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "condition"
+        ],
+        "observed_flag_types": [
+          "condition"
+        ],
+        "reason": "Added restriction: claim introduces 'only' which is not stated as an exclusive condition in the source."
+      },
+      {
+        "id": "trm-01",
+        "category": "technical_term_change",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "technical_term"
+        ],
+        "observed_flag_types": [
+          "number_unit",
+          "technical_term"
+        ],
+        "reason": "Complexity/symbol mismatch: claim states O(1) while source states O(log n)."
+      },
+      {
+        "id": "trm-02",
+        "category": "technical_term_change",
+        "domain": "Computer Science",
+        "expected_label": "contradicted",
+        "predicted_label": "contradicted",
+        "exact_match": true,
+        "expected_flag_types": [
+          "technical_term"
+        ],
+        "observed_flag_types": [
+          "technical_term"
+        ],
+        "reason": "Complexity/symbol mismatch: claim states O(n) while source states O(n^2)."
+      },
+      {
+        "id": "trm-03",
+        "category": "technical_term_change",
+        "domain": "Biology",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "technical_term"
+        ],
+        "observed_flag_types": [
+          "technical_term"
+        ],
+        "reason": "Technical term(s) not present in source textbook: chloroplasts."
+      },
+      {
+        "id": "trm-04",
+        "category": "technical_term_change",
+        "domain": "Computer Science",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "technical_term"
+        ],
+        "observed_flag_types": [
+          "technical_term"
+        ],
+        "reason": "Technical symbol/acronym drift: claim uses UDP which is absent from source (source mentions TCP)."
+      },
+      {
+        "id": "trm-05",
+        "category": "technical_term_change",
+        "domain": "Biology",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "technical_term"
+        ],
+        "observed_flag_types": [
+          "technical_term"
+        ],
+        "reason": "Technical term(s) not present in source textbook: phagocytosis."
+      },
+      {
+        "id": "trm-06",
+        "category": "technical_term_change",
+        "domain": "Computer Science",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "technical_term"
+        ],
+        "observed_flag_types": [
+          "technical_term"
+        ],
+        "reason": "Technical term(s) not present in source textbook: Kruskal."
+      },
+      {
+        "id": "trm-07",
+        "category": "technical_term_change",
+        "domain": "Biochemistry",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "technical_term"
+        ],
+        "observed_flag_types": [
+          "technical_term"
+        ],
+        "reason": "Technical symbol/acronym drift: claim uses tRNA which is absent from source (source mentions DNA, mRNA)."
+      },
+      {
+        "id": "trm-08",
+        "category": "technical_term_change",
+        "domain": "Physics",
+        "expected_label": "insufficiently_supported",
+        "predicted_label": "insufficiently_supported",
+        "exact_match": true,
+        "expected_flag_types": [
+          "technical_term"
+        ],
+        "observed_flag_types": [
+          "technical_term"
+        ],
+        "reason": "Technical term(s) not present in source textbook: Pascal."
+      }
+    ]
+  },
+  "modes": {
+    "rules_only": {
+      "mode": "rules_only",
+      "requested_nli": false,
+      "engine_used": "tfidf_rules_fallback",
+      "nli_available": false,
+      "nli_model_name": null,
+      "total_examples": 56,
+      "accuracy": 1.0,
+      "macro_precision": 1.0,
+      "macro_recall": 1.0,
+      "macro_f1": 1.0,
+      "false_alarm_rate": 0.0,
+      "false_alarms": 0,
+      "binary_issue_detection": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "per_class": {
+        "supported": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 8,
+          "tp": 8,
+          "fp": 0,
+          "fn": 0
+        },
+        "contradicted": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 30,
+          "tp": 30,
+          "fp": 0,
+          "fn": 0
+        },
+        "insufficiently_supported": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 18,
+          "tp": 18,
+          "fp": 0,
+          "fn": 0
+        }
+      },
+      "confusion_matrix": {
+        "supported": {
+          "supported": 8,
+          "contradicted": 0,
+          "insufficiently_supported": 0
+        },
+        "contradicted": {
+          "supported": 0,
+          "contradicted": 30,
+          "insufficiently_supported": 0
+        },
+        "insufficiently_supported": {
+          "supported": 0,
+          "contradicted": 0,
+          "insufficiently_supported": 18
+        }
+      },
+      "per_category": {
+        "supported": {
+          "total": 8,
+          "exact_label_accuracy": 1.0,
+          "exact_label_correct": 8,
+          "detection_or_acceptance_rate": 1.0,
+          "flag_match_rate": null
+        },
+        "contradicted": {
+          "total": 8,
+          "exact_label_accuracy": 1.0,
+          "exact_label_correct": 8,
+          "detection_or_acceptance_rate": 1.0,
+          "flag_match_rate": 1.0
+        },
+        "insufficiently_supported": {
+          "total": 8,
+          "exact_label_accuracy": 1.0,
+          "exact_label_correct": 8,
+          "detection_or_acceptance_rate": 1.0,
+          "flag_match_rate": 1.0
+        },
+        "number_unit_change": {
+          "total": 8,
+          "exact_label_accuracy": 1.0,
+          "exact_label_correct": 8,
+          "detection_or_acceptance_rate": 1.0,
+          "flag_match_rate": 1.0
+        },
+        "negation_change": {
+          "total": 8,
+          "exact_label_accuracy": 1.0,
+          "exact_label_correct": 8,
+          "detection_or_acceptance_rate": 1.0,
+          "flag_match_rate": 1.0
+        },
+        "condition_change": {
+          "total": 8,
+          "exact_label_accuracy": 1.0,
+          "exact_label_correct": 8,
+          "detection_or_acceptance_rate": 1.0,
+          "flag_match_rate": 1.0
+        },
+        "technical_term_change": {
+          "total": 8,
+          "exact_label_accuracy": 1.0,
+          "exact_label_correct": 8,
+          "detection_or_acceptance_rate": 1.0,
+          "flag_match_rate": 1.0
+        }
+      },
+      "misclassified_count": 0,
+      "misclassified": [],
+      "predictions": [
+        {
+          "id": "sup-01",
+          "category": "supported",
+          "domain": "Pharmacology",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+        },
+        {
+          "id": "sup-02",
+          "category": "supported",
+          "domain": "Computer Science",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+        },
+        {
+          "id": "sup-03",
+          "category": "supported",
+          "domain": "Biology",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+        },
+        {
+          "id": "sup-04",
+          "category": "supported",
+          "domain": "Physics",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+        },
+        {
+          "id": "sup-05",
+          "category": "supported",
+          "domain": "Chemistry",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+        },
+        {
+          "id": "sup-06",
+          "category": "supported",
+          "domain": "Computer Science",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+        },
+        {
+          "id": "sup-07",
+          "category": "supported",
+          "domain": "Biology",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+        },
+        {
+          "id": "sup-08",
+          "category": "supported",
+          "domain": "Mathematics",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Claim aligns closely with the retrieved textbook sentence with no detected rule conflicts."
+        },
+        {
+          "id": "con-01",
+          "category": "contradicted",
+          "domain": "Chemistry",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Polarity/direction reversal: claim says 'absorbs' while source says 'releases'."
+        },
+        {
+          "id": "con-02",
+          "category": "contradicted",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation",
+            "technical_term"
+          ],
+          "reason": "Polarity/direction reversal: claim says 'latest' while source says 'earliest'."
+        },
+        {
+          "id": "con-03",
+          "category": "contradicted",
+          "domain": "Physics",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Polarity/direction reversal: claim says 'directly' while source says 'inversely'."
+        },
+        {
+          "id": "con-04",
+          "category": "contradicted",
+          "domain": "Biology",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Polarity/direction reversal: claim says 'raises' while source says 'lowers'."
+        },
+        {
+          "id": "con-05",
+          "category": "contradicted",
+          "domain": "Economics",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Polarity/direction reversal: claim says 'increases' while source says 'decreases'."
+        },
+        {
+          "id": "con-06",
+          "category": "contradicted",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim omits source negation ('cannot'), reversing its polarity."
+        },
+        {
+          "id": "con-07",
+          "category": "contradicted",
+          "domain": "Physics",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Polarity/direction reversal: claim says 'repulsion' while source says 'attraction'."
+        },
+        {
+          "id": "con-08",
+          "category": "contradicted",
+          "domain": "Chemistry",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Polarity/direction reversal: claim says 'above' while source says 'below'."
+        },
+        {
+          "id": "ins-01",
+          "category": "insufficiently_supported",
+          "domain": "Biology",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+        },
+        {
+          "id": "ins-02",
+          "category": "insufficiently_supported",
+          "domain": "Computer Science",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+        },
+        {
+          "id": "ins-03",
+          "category": "insufficiently_supported",
+          "domain": "Pharmacology",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+        },
+        {
+          "id": "ins-04",
+          "category": "insufficiently_supported",
+          "domain": "Physics",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [
+            "technical_term"
+          ],
+          "reason": "Technical term(s) not present in source textbook: London."
+        },
+        {
+          "id": "ins-05",
+          "category": "insufficiently_supported",
+          "domain": "Chemistry",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+        },
+        {
+          "id": "ins-06",
+          "category": "insufficiently_supported",
+          "domain": "Economics",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+        },
+        {
+          "id": "ins-07",
+          "category": "insufficiently_supported",
+          "domain": "Computer Science",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [],
+          "observed_flag_types": [],
+          "reason": "Low overlap with retrieved source passages; the claim may introduce details not explicitly stated in the textbook excerpt."
+        },
+        {
+          "id": "ins-08",
+          "category": "insufficiently_supported",
+          "domain": "Biology",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Ungrounded quantity '12 minutes' does not appear in the source passage."
+        },
+        {
+          "id": "num-01",
+          "category": "number_unit_change",
+          "domain": "Pharmacology",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Numeric value mismatch: claim states '100 mg' while source states '10 mg'."
+        },
+        {
+          "id": "num-02",
+          "category": "number_unit_change",
+          "domain": "Pharmacology",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Unit mismatch: claim states '10 g' while source states '10 mg'."
+        },
+        {
+          "id": "num-03",
+          "category": "number_unit_change",
+          "domain": "Biology",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Number mismatch: claim states '4.7' while source states '7.4'."
+        },
+        {
+          "id": "num-04",
+          "category": "number_unit_change",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Numeric value mismatch: claim states '128 bits' while source states '32 bits'."
+        },
+        {
+          "id": "num-05",
+          "category": "number_unit_change",
+          "domain": "Medicine",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Numeric value mismatch: claim states '50%' while source states '5%'."
+        },
+        {
+          "id": "num-06",
+          "category": "number_unit_change",
+          "domain": "History of Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Year/date mismatch: claim cites 1787 while source cites 1687."
+        },
+        {
+          "id": "num-07",
+          "category": "number_unit_change",
+          "domain": "Physics",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Numeric value mismatch: claim states '19.8 m/s^2' while source states '9.8 m/s^2'."
+        },
+        {
+          "id": "num-08",
+          "category": "number_unit_change",
+          "domain": "Biology",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "number_unit"
+          ],
+          "observed_flag_types": [
+            "number_unit"
+          ],
+          "reason": "Number mismatch: claim states '36' while source states '2'."
+        },
+        {
+          "id": "neg-01",
+          "category": "negation_change",
+          "domain": "Biochemistry",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim omits source negation ('do not'), reversing its polarity."
+        },
+        {
+          "id": "neg-02",
+          "category": "negation_change",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim omits source negation ('does not'), reversing its polarity."
+        },
+        {
+          "id": "neg-03",
+          "category": "negation_change",
+          "domain": "Biology",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim introduces negation ('without') that reverses the positive source statement."
+        },
+        {
+          "id": "neg-04",
+          "category": "negation_change",
+          "domain": "Physics",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim omits source negation ('cannot'), reversing its polarity."
+        },
+        {
+          "id": "neg-05",
+          "category": "negation_change",
+          "domain": "Chemistry",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim introduces negation ('never') that reverses the positive source statement."
+        },
+        {
+          "id": "neg-06",
+          "category": "negation_change",
+          "domain": "Mathematics",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim introduces negation ('is not') that reverses the positive source statement."
+        },
+        {
+          "id": "neg-07",
+          "category": "negation_change",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim introduces negation ('fails to') that reverses the positive source statement."
+        },
+        {
+          "id": "neg-08",
+          "category": "negation_change",
+          "domain": "Biology",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "negation"
+          ],
+          "observed_flag_types": [
+            "negation"
+          ],
+          "reason": "Negation flip: claim omits source negation ('lack'), reversing its polarity."
+        },
+        {
+          "id": "cnd-01",
+          "category": "condition_change",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "condition"
+          ],
+          "observed_flag_types": [
+            "condition"
+          ],
+          "reason": "Overgeneralization: claim uses 'always, every' while dropping the source condition/exception ('only when')."
+        },
+        {
+          "id": "cnd-02",
+          "category": "condition_change",
+          "domain": "Chemistry",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "condition"
+          ],
+          "observed_flag_types": [
+            "condition"
+          ],
+          "reason": "Overgeneralization: claim uses 'all' while dropping the source condition/exception ('except')."
+        },
+        {
+          "id": "cnd-03",
+          "category": "condition_change",
+          "domain": "Medicine",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "condition"
+          ],
+          "observed_flag_types": [
+            "condition"
+          ],
+          "reason": "Overgeneralization: claim uses absolute language ('always') whereas source hedges with 'may'."
+        },
+        {
+          "id": "cnd-04",
+          "category": "condition_change",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "condition"
+          ],
+          "observed_flag_types": [
+            "condition"
+          ],
+          "reason": "Overgeneralization: claim uses 'always, every' while dropping the source condition/exception ('provided that')."
+        },
+        {
+          "id": "cnd-05",
+          "category": "condition_change",
+          "domain": "Pharmacology",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "condition"
+          ],
+          "observed_flag_types": [
+            "condition"
+          ],
+          "reason": "Condition or exception dropped: source qualifies this with 'except'."
+        },
+        {
+          "id": "cnd-06",
+          "category": "condition_change",
+          "domain": "Physics",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "condition"
+          ],
+          "observed_flag_types": [
+            "condition"
+          ],
+          "reason": "Condition or exception dropped: source qualifies this with 'unless'."
+        },
+        {
+          "id": "cnd-07",
+          "category": "condition_change",
+          "domain": "Mathematics",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "condition"
+          ],
+          "observed_flag_types": [
+            "condition"
+          ],
+          "reason": "Condition or exception dropped: source qualifies this with 'only if'."
+        },
+        {
+          "id": "cnd-08",
+          "category": "condition_change",
+          "domain": "Biology",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "condition"
+          ],
+          "observed_flag_types": [
+            "condition"
+          ],
+          "reason": "Added restriction: claim introduces 'only' which is not stated as an exclusive condition in the source."
+        },
+        {
+          "id": "trm-01",
+          "category": "technical_term_change",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "technical_term"
+          ],
+          "observed_flag_types": [
+            "number_unit",
+            "technical_term"
+          ],
+          "reason": "Complexity/symbol mismatch: claim states O(1) while source states O(log n)."
+        },
+        {
+          "id": "trm-02",
+          "category": "technical_term_change",
+          "domain": "Computer Science",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "exact_match": true,
+          "expected_flag_types": [
+            "technical_term"
+          ],
+          "observed_flag_types": [
+            "technical_term"
+          ],
+          "reason": "Complexity/symbol mismatch: claim states O(n) while source states O(n^2)."
+        },
+        {
+          "id": "trm-03",
+          "category": "technical_term_change",
+          "domain": "Biology",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "technical_term"
+          ],
+          "observed_flag_types": [
+            "technical_term"
+          ],
+          "reason": "Technical term(s) not present in source textbook: chloroplasts."
+        },
+        {
+          "id": "trm-04",
+          "category": "technical_term_change",
+          "domain": "Computer Science",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "technical_term"
+          ],
+          "observed_flag_types": [
+            "technical_term"
+          ],
+          "reason": "Technical symbol/acronym drift: claim uses UDP which is absent from source (source mentions TCP)."
+        },
+        {
+          "id": "trm-05",
+          "category": "technical_term_change",
+          "domain": "Biology",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "technical_term"
+          ],
+          "observed_flag_types": [
+            "technical_term"
+          ],
+          "reason": "Technical term(s) not present in source textbook: phagocytosis."
+        },
+        {
+          "id": "trm-06",
+          "category": "technical_term_change",
+          "domain": "Computer Science",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "technical_term"
+          ],
+          "observed_flag_types": [
+            "technical_term"
+          ],
+          "reason": "Technical term(s) not present in source textbook: Kruskal."
+        },
+        {
+          "id": "trm-07",
+          "category": "technical_term_change",
+          "domain": "Biochemistry",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "technical_term"
+          ],
+          "observed_flag_types": [
+            "technical_term"
+          ],
+          "reason": "Technical symbol/acronym drift: claim uses tRNA which is absent from source (source mentions DNA, mRNA)."
+        },
+        {
+          "id": "trm-08",
+          "category": "technical_term_change",
+          "domain": "Physics",
+          "expected_label": "insufficiently_supported",
+          "predicted_label": "insufficiently_supported",
+          "exact_match": true,
+          "expected_flag_types": [
+            "technical_term"
+          ],
+          "observed_flag_types": [
+            "technical_term"
+          ],
+          "reason": "Technical term(s) not present in source textbook: Pascal."
+        }
+      ]
+    }
+  }
+}

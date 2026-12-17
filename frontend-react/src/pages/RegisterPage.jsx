@@ -7,7 +7,7 @@ export default function RegisterPage() {
   const { isAuthenticated, register } = useAuth();
   const navigate = useNavigate();
   const [form, setForm] = useState({ student_id: '', password: '', confirm_password: '' });
-  const [error, setError]   = useState('');
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   if (isAuthenticated) return <Navigate to="/dashboard" replace />;
@@ -31,85 +31,133 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="page-container ambient-bg" style={{
-      minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem',
-    }}>
+    <div
+      className="page-container ambient-bg"
+      style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 'clamp(5.5rem, 10vw, 6.5rem) clamp(1rem, 4vw, 2rem) 2.5rem',
+        overflowX: 'hidden',
+      }}
+    >
       <NoiseOverlay />
 
-      <div className="glass-panel" style={{
-        width: '100%', maxWidth: '440px', borderRadius: 'var(--radius-2xl)',
-        padding: '3rem 2.5rem', position: 'relative', overflow: 'hidden', zIndex: 10,
-      }}>
-        <div style={{
-          position: 'absolute', top: 0, right: 0, width: '16rem', height: '16rem',
-          background: 'rgba(69,80,31,0.1)', borderRadius: '50%', filter: 'blur(80px)',
-          transform: 'translate(25%, -25%)',
-        }} />
+      <main style={{ width: '100%', maxWidth: '440px', position: 'relative', zIndex: 10 }}>
+        <section
+          aria-labelledby="register-heading"
+          className="glass-panel"
+          style={{
+            width: '100%',
+            borderRadius: 'var(--radius-2xl)',
+            padding: 'clamp(1.75rem, 5vw, 2.75rem) clamp(1.25rem, 5vw, 2.25rem)',
+            position: 'relative',
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: 0,
+              right: 0,
+              width: '16rem',
+              height: '16rem',
+              background: 'rgba(69,80,31,0.1)',
+              borderRadius: '50%',
+              filter: 'blur(80px)',
+              transform: 'translate(25%, -25%)',
+              pointerEvents: 'none',
+            }}
+          />
 
-        <div style={{ position: 'relative', zIndex: 1 }}>
-          <p className="label-sm text-on-surface-variant mb-4" style={{ textAlign: 'center' }}>
-            Initialise Profile
-          </p>
-          <h1 style={{
-            fontFamily: 'Newsreader, serif', fontSize: '2.25rem', textAlign: 'center',
-            color: 'var(--primary)', marginBottom: '2.5rem',
-          }}>
-            Create Account
-          </h1>
+          <div style={{ position: 'relative', zIndex: 1 }}>
+            <p className="label-sm text-on-surface-variant mb-4" style={{ textAlign: 'center' }}>
+              Initialise Profile
+            </p>
+            <h1
+              id="register-heading"
+              style={{
+                fontFamily: 'DM Serif Display, Newsreader, serif',
+                fontSize: 'clamp(1.9rem, 6vw, 2.35rem)',
+                textAlign: 'center',
+                color: 'var(--primary)',
+                marginBottom: '2rem',
+              }}
+            >
+              Create Account
+            </h1>
 
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <label className="label-sm" style={{ marginBottom: '0.75rem' }}>Student ID</label>
-              <input
-                className="ghost-input"
-                type="text"
-                value={form.student_id}
-                onChange={e => setForm({ ...form, student_id: e.target.value })}
-                placeholder="Choose a unique student ID"
-                required
-              />
-            </div>
+            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <label htmlFor="register-student-id" className="label-sm" style={{ marginBottom: '0.5rem' }}>
+                  Student ID
+                </label>
+                <input
+                  id="register-student-id"
+                  className="ghost-input"
+                  type="text"
+                  value={form.student_id}
+                  onChange={(e) => setForm({ ...form, student_id: e.target.value })}
+                  placeholder="Choose a unique student ID"
+                  required
+                  autoComplete="username"
+                />
+              </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <label className="label-sm" style={{ marginBottom: '0.75rem' }}>Password</label>
-              <input
-                className="ghost-input"
-                type="password"
-                value={form.password}
-                onChange={e => setForm({ ...form, password: e.target.value })}
-                placeholder="••••••••"
-                required
-              />
-            </div>
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <label htmlFor="register-password" className="label-sm" style={{ marginBottom: '0.5rem' }}>
+                  Password
+                </label>
+                <input
+                  id="register-password"
+                  className="ghost-input"
+                  type="password"
+                  value={form.password}
+                  onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  placeholder="••••••••"
+                  required
+                  autoComplete="new-password"
+                />
+              </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <label className="label-sm" style={{ marginBottom: '0.75rem' }}>Confirm Password</label>
-              <input
-                className="ghost-input"
-                type="password"
-                value={form.confirm_password}
-                onChange={e => setForm({ ...form, confirm_password: e.target.value })}
-                placeholder="••••••••"
-                required
-              />
-            </div>
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <label htmlFor="register-confirm-password" className="label-sm" style={{ marginBottom: '0.5rem' }}>
+                  Confirm Password
+                </label>
+                <input
+                  id="register-confirm-password"
+                  className="ghost-input"
+                  type="password"
+                  value={form.confirm_password}
+                  onChange={(e) => setForm({ ...form, confirm_password: e.target.value })}
+                  placeholder="••••••••"
+                  required
+                  autoComplete="new-password"
+                />
+              </div>
 
-            {error && <p className="msg-error" style={{ textAlign: 'center' }}>{error}</p>}
+              {error && (
+                <p className="msg-error" role="alert" style={{ textAlign: 'center', marginTop: 0 }}>
+                  {error}
+                </p>
+              )}
 
-            <button className="glow-button" type="submit" disabled={loading} style={{ marginTop: '0.5rem' }}>
-              {loading ? 'Initialising Twin…' : 'Initialise Neural Twin'}
-            </button>
-          </form>
+              <button className="glow-button w-full" type="submit" disabled={loading} style={{ marginTop: '0.25rem' }}>
+                {loading ? 'Creating Account…' : 'Create CogniSync Account'}
+              </button>
+            </form>
 
-          <p style={{ textAlign: 'center', marginTop: '2rem', fontSize: '0.875rem', color: 'var(--on-surface-variant)' }}>
-            Already have a profile?{' '}
-            <Link to="/login" style={{ color: 'var(--secondary-fixed)', textDecoration: 'underline' }}>
-              Sign in
-            </Link>
-          </p>
-        </div>
-      </div>
+            <p style={{ textAlign: 'center', marginTop: '1.75rem', fontSize: '0.875rem', color: 'var(--on-surface-variant)' }}>
+              Already have a profile?{' '}
+              <Link to="/login" style={{ color: 'var(--secondary-fixed)', textDecoration: 'underline' }}>
+                Sign in
+              </Link>
+            </p>
+          </div>
+        </section>
+      </main>
     </div>
   );
 }
-
