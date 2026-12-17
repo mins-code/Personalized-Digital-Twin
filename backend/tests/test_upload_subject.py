@@ -97,3 +97,33 @@ def test_indexing_failure_removes_the_saved_pdf_and_record(auth_client, isolated
     assert _syllabus_rows(isolated_db) == []
     subject_dir = os.path.join(app_module.app.config["UPLOAD_FOLDER"], "1", "physics")
     assert not os.path.isdir(subject_dir) or not os.listdir(subject_dir)
+
+
+def test_confirm_subject_immediately_clears_awaiting_subject_status(auth_client, isolated_db, monkeypatch):
+    import threading
+    indexing_started = threading.Event()
+    allow_finish = threading.Event()
+    monkeypatch.setattr(app_module, "classify_document", lambda text: {"subject": "Physics", "confidence": 0.9})
+
+    def slow_index(uid, fn, subject, chunks, progress_callback=None):
+        indexing_started.set()
+        allow_finish.wait(timeout=5)
+        return len(chunks)
+
+    monkeypatch.setattr(app_module, "index_document", slow_index)
+
+    job_id = _upload(auth_client)
+    _wait(auth_client, job_id, "awaiting_subject")
+    resp = auth_client.post(f"/api/upload-jobs/{job_id}/subject", json={"subject": "Physics"})
+    assert resp.status_code == 200
+
+    # Immediately after confirmation and while indexing is running, status must NOT remain awaiting_subject.
+    snap = auth_client.get(f"/api/upload-jobs/{job_id}").get_json()
+    assert snap["status"] == "processing"
+    assert indexing_started.wait(timeout=3)
+    snap_during = auth_client.get(f"/api/upload-jobs/{job_id}").get_json()
+    assert snap_during["status"] == "processing"
+
+    allow_finish.set()
+    done = _wait(auth_client, job_id, "completed")
+    assert done["chunk_count"] >= 1

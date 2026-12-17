@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  generateQuiz, listSyllabuses, listScorePredictions,
-  saveSummary, summarizeMaterial, submitContentReport,
+  confirmSyllabusSubject, generateQuiz, getSyllabusUploadJob, listSyllabuses,
+  listScorePredictions, saveSummary, summarizeMaterial, submitContentReport, uploadSyllabus,
 } from '../api';
 import NoiseOverlay from '../components/NoiseOverlay';
 import MeaningCheckerPanel from '../components/MeaningCheckerPanel';
@@ -35,14 +35,96 @@ export default function QuizSetupPage() {
   const [savingSummary, setSavingSummary] = useState(false);
   const [pendingPredictions, setPendingPredictions] = useState([]);
   const [scorePredictionId, setScorePredictionId] = useState(location.state?.scorePredictionId || '');
-  useEffect(() => {
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [uploadState, setUploadState] = useState(null);
+  const [uploadMsg, setUploadMsg] = useState('');
+  const [subjectPrompt, setSubjectPrompt] = useState(null);
+  const [subjectEdit, setSubjectEdit] = useState('');
+  const pdfInputRef = useRef(null);
+  const subjectResolver = useRef(null);
+
+  const loadDocuments = (preferredSubject = null, selectFilename = null) =>
     listSyllabuses().then(docRes => {
       const files = docRes.data.syllabuses || [];
       setDocuments(files);
       const subjects = [...new Set(files.map(file => file.subject).filter(Boolean))];
-      setSubject(current => current || subjects[0] || '');
+      setSubject(current => (linkedSession || linkedSessionId) ? current : (preferredSubject || current || subjects[0] || ''));
+      if (preferredSubject) {
+        setOpenFolders(prev => ({ ...prev, [preferredSubject]: true }));
+      }
+      if (selectFilename) {
+        setSelected(prev => (prev.includes(selectFilename) ? prev : [...prev, selectFilename]));
+      }
     }).catch(() => setError('Could not load your study library. Check that the backend is running.'));
+
+  useEffect(() => {
+    loadDocuments();
   }, []);
+
+  const answerSubjectPrompt = value => {
+    subjectResolver.current?.(value);
+    subjectResolver.current = null;
+    setSubjectPrompt(null);
+  };
+
+  const handlePdfUpload = async (fileList) => {
+    const files = Array.from(fileList || []).filter(file => file.name.toLowerCase().endsWith('.pdf'));
+    if (!files.length) {
+      setUploadMsg('Choose or drop a PDF file.');
+      return;
+    }
+    setUploading(true);
+    setUploadMsg('');
+    setError('');
+    try {
+      for (let index = 0; index < files.length; index++) {
+        const file = files[index];
+        const response = await uploadSyllabus(file);
+        const jobId = response.data.job_id;
+        if (!jobId) throw new Error('The server did not start the PDF processing job.');
+        let job = response.data;
+        setUploadState({ ...job, fileName: file.name, fileIndex: index + 1, totalFiles: files.length });
+        while (job.status === 'processing' || job.status === 'awaiting_subject') {
+          if (job.status === 'awaiting_subject') {
+            setSubjectEdit(job.suggested_subject || subject || '');
+            const chosenSubject = await new Promise(resolve => {
+              subjectResolver.current = resolve;
+              setSubjectPrompt({ jobId, suggested: job.suggested_subject || '', fileName: file.name });
+            });
+            await confirmSyllabusSubject(jobId, chosenSubject || '', chosenSubject ? 'confirm' : 'cancel');
+            if (!chosenSubject) {
+              job = { ...job, status: 'cancelled' };
+              break;
+            }
+            job = { ...job, status: 'processing', stage: `Saving PDF to ${chosenSubject}`, subject: chosenSubject };
+            setUploadState({ ...job, fileName: file.name, fileIndex: index + 1, totalFiles: files.length });
+          }
+          await new Promise(resolve => setTimeout(resolve, 900));
+          const status = await getSyllabusUploadJob(jobId);
+          job = status.data;
+          setUploadState({ ...job, fileName: file.name, fileIndex: index + 1, totalFiles: files.length });
+        }
+        if (job.status === 'cancelled') {
+          setUploadMsg(`Cancelled ${file.name}.`);
+          continue;
+        }
+        if (job.status !== 'completed') throw new Error(job.error || `Could not process ${file.name}.`);
+        setUploadMsg(`${file.name} added to ${job.subject} (${job.chunk_count} indexed chunks).`);
+        await loadDocuments(job.subject, job.filename);
+      }
+    } catch (err) {
+      setUploadMsg(err?.response?.data?.error || err.message || 'Failed to upload PDF.');
+    } finally {
+      setUploading(false);
+      setUploadState(null);
+    }
+  };
+
+  const handlePdfInputChange = event => {
+    handlePdfUpload(event.target.files);
+    event.target.value = '';
+  };
   useEffect(() => {
     if (!subject) { setPendingPredictions([]); setScorePredictionId(''); return; }
     listScorePredictions(subject).then(response => {
@@ -191,10 +273,78 @@ export default function QuizSetupPage() {
             />
           </div>
           <div>
-            <label className="label-sm" style={{ display: 'block', marginBottom: '.25rem' }}>Course PDFs (optional)</label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '.75rem', flexWrap: 'wrap', marginBottom: '.25rem' }}>
+              <label className="label-sm" style={{ margin: 0 }}>Course PDFs (optional)</label>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={uploading}
+                onClick={() => pdfInputRef.current?.click()}
+                style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem', minHeight: 32 }}
+              >
+                {uploading ? 'Processing PDF…' : '+ Upload PDF'}
+              </button>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                multiple
+                style={{ display: 'none' }}
+                onChange={handlePdfInputChange}
+              />
+            </div>
             <small style={{ display: 'block', color: 'var(--text-muted)', marginBottom: '.65rem' }}>
-              Only relevant retrieved chunks from checked PDFs are sent to the LLM—not the entire document.
+              Upload text-based or scanned (OCR) PDFs right here. Only relevant retrieved chunks from checked PDFs are sent to the LLM—not the entire document.
             </small>
+            <div
+              role="button"
+              tabIndex={0}
+              aria-label="Upload course PDF files"
+              onClick={() => { if (!uploading) pdfInputRef.current?.click(); }}
+              onKeyDown={event => {
+                if (!uploading && (event.key === 'Enter' || event.key === ' ')) {
+                  event.preventDefault();
+                  pdfInputRef.current?.click();
+                }
+              }}
+              onDragOver={event => { event.preventDefault(); setDragOver(true); }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={event => { event.preventDefault(); setDragOver(false); handlePdfUpload(event.dataTransfer.files); }}
+              style={{
+                border: `1px dashed ${dragOver ? 'var(--tertiary-fixed)' : 'rgba(215,195,176,0.32)'}`,
+                borderRadius: 10,
+                background: dragOver ? 'rgba(180,145,90,0.14)' : 'rgba(17,20,14,0.35)',
+                padding: '0.95rem 1rem',
+                textAlign: 'center',
+                marginBottom: '0.85rem',
+                cursor: uploading ? 'wait' : 'pointer',
+                transition: 'all .18s ease',
+              }}
+            >
+              <div style={{ fontSize: '0.85rem', color: 'var(--on-surface)', fontWeight: 500 }}>
+                {uploading ? 'Processing your PDF…' : 'Click or drag & drop PDF files here'}
+              </div>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
+                Extracts text (with OCR fallback), classifies subject, and indexes chunks for RAG
+              </div>
+            </div>
+            {uploadState && (
+              <div aria-live="polite" style={{ marginBottom: '0.85rem', padding: '0.75rem 0.9rem', borderRadius: 8, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(215,195,176,0.16)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '.5rem', fontSize: '.75rem' }}>
+                  <span>{uploadState.fileIndex}/{uploadState.totalFiles} · {uploadState.fileName}</span>
+                  <span>{Math.round((uploadState.progress || 0) * 100)}%</span>
+                </div>
+                <div style={{ height: 4, borderRadius: 5, background: 'rgba(255,255,255,.12)', margin: '.45rem 0' }}>
+                  <div style={{ width: `${Math.round((uploadState.progress || 0) * 100)}%`, height: '100%', borderRadius: 5, background: 'var(--tertiary-fixed)', transition: 'width .25s ease' }} />
+                </div>
+                <div style={{ fontSize: '.72rem', color: 'var(--text-muted)' }}>{uploadState.stage}</div>
+              </div>
+            )}
+            {uploadMsg && (
+              <p role="status" style={{ fontSize: '0.8rem', marginBottom: '0.75rem', color: /failed|could not|error|choose|cancel/i.test(uploadMsg) ? '#f87171' : '#4ade80' }}>
+                {uploadMsg}
+              </p>
+            )}
             {groupedFolders.length ? (
               <div style={{ display: 'grid', gap: '.5rem' }}>
                 {groupedFolders.map(([folderName, files]) => {
@@ -346,6 +496,42 @@ export default function QuizSetupPage() {
           {error && <p className="msg-error">{error}</p>}
           <button type="button" className="glow-button" onClick={handleGenerateQuiz} disabled={loading}>{loading ? 'Generating with Gemini…' : 'Generate topic quiz'}</button>
         </section>
+
+        {subjectPrompt && (
+          <div
+            role="presentation"
+            onMouseDown={event => { if (event.target === event.currentTarget) answerSubjectPrompt(null); }}
+            style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', padding: '1rem', background: 'rgba(0,0,0,.68)', backdropFilter: 'blur(6px)' }}
+          >
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="quiz-subject-confirm-title"
+              className="glass-panel"
+              style={{ width: 'min(100%, 460px)', borderRadius: 'var(--radius-xl)', padding: '1.5rem', boxShadow: '0 24px 80px rgba(0,0,0,.45)' }}
+            >
+              <span className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>PDF SUBJECT</span>
+              <h2 id="quiz-subject-confirm-title" style={{ fontFamily: 'Newsreader, serif', fontSize: '1.65rem', margin: '.35rem 0 .5rem' }}>Confirm this folder name</h2>
+              <p style={{ color: 'var(--on-surface-variant)', fontSize: '.88rem', marginBottom: '1rem' }}>
+                Gemini classified “{subjectPrompt.fileName}” as <strong>{subjectPrompt.suggested || 'Unclassified'}</strong>. Keep it or edit the subject before CogniSync creates the folder.
+              </p>
+              <label className="label-sm" htmlFor="quiz-confirmed-subject">Subject name</label>
+              <input
+                id="quiz-confirmed-subject"
+                autoFocus
+                maxLength={100}
+                className="ghost-input"
+                value={subjectEdit}
+                onChange={event => setSubjectEdit(event.target.value)}
+                onKeyDown={event => { if (event.key === 'Enter' && subjectEdit.trim()) answerSubjectPrompt(subjectEdit.trim()); }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '.65rem', marginTop: '1.25rem' }}>
+                <button type="button" className="secondary-button" onClick={() => answerSubjectPrompt(null)}>Cancel upload</button>
+                <button type="button" className="glow-button" disabled={!subjectEdit.trim()} onClick={() => answerSubjectPrompt(subjectEdit.trim())}>Confirm subject</button>
+              </div>
+            </section>
+          </div>
+        )}
       </main>
     </div>
   );
