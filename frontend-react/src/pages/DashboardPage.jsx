@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   getDashboardStats,
   getDashboardMeta,
+  getAcademicEvents,
   getModelStatus,
   uploadSyllabus,
   listSyllabuses,
@@ -43,6 +44,7 @@ export default function DashboardPage() {
   const [subjectEdit, setSubjectEdit] = useState('');
   const subjectResolver = useRef(null);
   const [loading, setLoading]       = useState(true);
+  const [academicEvents, setAcademicEvents] = useState([]);
   
   const syllabusInputRef = useRef(null);
 
@@ -67,11 +69,13 @@ export default function DashboardPage() {
     return Promise.all([
       getDashboardStats(),
       getDashboardMeta(planParams(planView)),
+      getAcademicEvents().catch(() => ({ data: { events: [] } })),
       listSyllabuses(),
       listSavedSummaries(),
       getModelStatus().catch(() => ({ data: null })),
     ])
-      .then(([statsRes, metaRes, sylRes, summariesRes, modelRes]) => {
+      .then(([statsRes, metaRes, acadRes, sylRes, summariesRes, modelRes]) => {
+        setAcademicEvents(acadRes?.data?.events || []);
         setChartData({
           labels: statsRes.data.labels,
           datasets: [{
@@ -458,6 +462,59 @@ export default function DashboardPage() {
               </span>
             </div>
           </div>
+
+          {/* ── 2b. Academic Calendar & Busy Days ── */}
+          {(() => {
+            const todayIso = new Date().toISOString().slice(0, 10);
+            const calendarEvents = academicEvents
+              .filter(ev => ev.event_date && ev.event_date >= todayIso && ev.event_type !== 'class')
+              .sort((a, b) => String(a.event_date).localeCompare(String(b.event_date)));
+            const dayCounts = {};
+            academicEvents.forEach(ev => {
+              if (ev.event_date && ev.event_date >= todayIso) {
+                dayCounts[ev.event_date] = (dayCounts[ev.event_date] || 0) + 1;
+              }
+            });
+            const busiestDay = Object.entries(dayCounts).sort((a, b) => b[1] - a[1])[0] || null;
+            return (
+              <div className="col-12">
+                <section className="glass-panel" style={{ borderRadius: 'var(--radius-xl)', padding: '1.5rem 2rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.85rem' }}>
+                    <div>
+                      <span className="label-sm" style={{ color: 'var(--tertiary-fixed)' }}>ACADEMIC CALENDAR</span>
+                      <h2 style={{ fontFamily: 'Newsreader, serif', fontSize: '1.35rem', margin: '0.2rem 0 0' }}>
+                        Upcoming Events &amp; Busy Days
+                      </h2>
+                    </div>
+                    {busiestDay && (
+                      <span className="tag-badge" style={{ background: 'rgba(255,183,77,0.12)', color: 'var(--tertiary-fixed)' }}>
+                        Busiest day: {busiestDay[0]} ({busiestDay[1]} events)
+                      </span>
+                    )}
+                  </div>
+                  {calendarEvents.length > 0 ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem' }}>
+                      {calendarEvents.slice(0, 6).map(ev => (
+                        <div key={ev.id} style={{ padding: '0.75rem 1rem', borderRadius: 10, background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                            <strong style={{ fontSize: '0.88rem' }}>{ev.title}</strong>
+                            <span style={{ fontSize: '0.7rem', color: 'var(--secondary-fixed)', textTransform: 'uppercase' }}>{ev.event_type}</span>
+                          </div>
+                          <span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                            {ev.event_date}{ev.start_time ? ` · ${ev.start_time}${ev.end_time ? `–${ev.end_time}` : ''}` : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', margin: 0 }}>
+                      No upcoming academic calendar events found. Upload and confirm your academic calendar in Timetable to factor exams and holidays into your study windows.
+                    </p>
+                  )}
+                </section>
+              </div>
+            );
+          })()}
 
           {/* ── 2b. Delayed Retention Quizzes & Pending Tasks ── */}
           <div className="col-12">
